@@ -1,14 +1,17 @@
-# Provisional software bring-up parameters only.
-# Replace with the selected commercial product's datasheet values before submission.
 sensor:
-  model: "PROVISIONAL_PINHOLE_DEPTH_CAMERA"
+  model: "Ouster OS1-128 Rev8"
   count: 4
-  horizontal_fov_deg: 90.0
-  vertical_fov_deg: 60.0
-  image_width_px: 68
-  image_height_px: 48
+
+  horizontal_fov_deg: 360.0
+  vertical_fov_deg: 45.0
+  channel_count: 128
+  horizontal_samples: 2048
+  rotation_rate_hz: 10.0
+
   min_range_m: 0.5
-  max_range_m: 70.0
+  max_range_m: 90.0
+
+  # Provisional simulation assumptions, not manufacturer specifications.
   range_noise_sigma_m: 0.010
   pose_position_sigma_m: 0.005
   pose_angle_sigma_deg: 0.10

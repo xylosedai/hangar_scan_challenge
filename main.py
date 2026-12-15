@@ -6,11 +6,15 @@ import trimesh
 import yaml
 import open3d as o3d
 
-from simulation.camera import CameraSpec, look_at_rotation, camera_rays, perturb_pose
+from simulation.camera import perturb_pose
+from simulation.lidar import (
+    LidarSpec,
+    look_at_lidar_rotation,
+    lidar_rays,
+)
 from simulation.raycasting import simulate_depth_capture
 from pipeline.export import reconstruct_world_points, export_ply
 from simulation.coverage import estimate_surface_coverage
-from simulation.placement import select_camera_positions
 from pipeline.estimate import estimate_object_geometry
 from pipeline.viewpoint_planner import select_next_viewpoint
 
@@ -30,9 +34,15 @@ def main():
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument(
         "--placement",
-        choices=["fixed", "optimized"],
+        choices=["fixed"],
         default="fixed",
-        help="Camera placement strategy",
+        help="Fixed sensor positions for the initial LiDAR baseline",
+    )
+    ap.add_argument(
+        "--layout",
+        choices=["corners", "midpoints"],
+        default="midpoints",
+        help="Fixed sensor arrangement",
     )
     ap.add_argument(
         "--mobile-sensor",
@@ -67,11 +77,11 @@ def main():
     obj.apply_translation([object_x, object_y, 0.0])
 
     cfg = yaml.safe_load(Path(args.config).read_text())["sensor"]
-    spec = CameraSpec(
-        horizontal_fov_deg=cfg["horizontal_fov_deg"],
+    spec = LidarSpec(
         vertical_fov_deg=cfg["vertical_fov_deg"],
-        width=cfg["image_width_px"],
-        height=cfg["image_height_px"],
+        channel_count=cfg["channel_count"],
+        horizontal_samples=cfg["horizontal_samples"],
+        rotation_rate_hz=cfg["rotation_rate_hz"],
         min_range_m=cfg["min_range_m"],
         max_range_m=cfg["max_range_m"],
         range_noise_sigma_m=cfg["range_noise_sigma_m"],
@@ -95,12 +105,23 @@ def main():
     initial_coverage_union = np.zeros(len(coverage_samples), dtype=bool)
 
     # Offline simulation benchmark: choose camera positions greedily.
-    fixed_camera_positions = [
-        (-38.0, -34.0, 20.0),
-        ( 38.0, -34.0, 20.0),
-        (-38.0,  34.0, 20.0),
-        ( 38.0,  34.0, 20.0),
-    ]
+    layouts = {
+        "corners": [
+            (-38.0, -34.0, 20.0),
+            ( 38.0, -34.0, 20.0),
+            (-38.0,  34.0, 20.0),
+            ( 38.0,  34.0, 20.0),
+        ],
+        "midpoints": [
+            (  0.0, -34.0, 20.0),
+            ( 38.0,   0.0, 20.0),
+            (  0.0,  34.0, 20.0),
+            (-38.0,   0.0, 20.0),
+        ],
+    }
+
+    camera_positions = layouts[args.layout]
+    selected_indices = []
 
     target = np.array([
         hangar.bounds.mean(axis=0)[0],
@@ -108,51 +129,24 @@ def main():
         8.0,
     ])
 
-    if args.placement == "optimized":
-        camera_positions, optimizer_coverage, selected_indices = (
-            select_camera_positions(
-                obj,
-                hangar,
-                coverage_samples,
-                spec,
-                camera_count=4,
-            )
-        )
-        print("Selected camera candidate IDs:", selected_indices)
-    else:
-        camera_positions = fixed_camera_positions
-        selected_indices = []
-
-    print("Placement strategy:", args.placement)
-
-    target = np.array([
-        hangar.bounds.mean(axis=0)[0],
-        hangar.bounds.mean(axis=0)[1],
-        8.0,
-    ])
-
-    print("Selected camera candidate IDs:", selected_indices)
-    if args.placement == "optimized":
-        print(
-            "Optimizer predicted coverage:",
-            round(100 * np.mean(optimizer_coverage), 2),
-            "%",
-        )
+    print("Sensor layout:", args.layout)
+    print("Selected sensor positions:", camera_positions)
 
     report = {
-        "prototype": "depth_camera_raycast",
+        "prototype": "ouster_os1_lidar_raycast",
         "placement_strategy": args.placement,
         "selected_candidate_indices": selected_indices,
         "seed": args.seed,
         "sensor_model": cfg["model"],
         "warning": "Provisional sensor model and fixed centered object placement; not final challenge-compliant configuration.",
         "sensors": [],
+        "sensor_layout": args.layout,
     }
 
     for i, position in enumerate(camera_positions):
         position = np.asarray(position, dtype=float)
-        rotation = look_at_rotation(position, target)
-        origins, directions = camera_rays(position, rotation, spec)
+        rotation = look_at_lidar_rotation(position, target)
+        origins, directions = lidar_rays(position, rotation, spec)
 
         # Truth-side simulation: object and hangar meshes are used only to synthesize returns.
         measured_points, hits, rays, visible_faces = simulate_depth_capture(
@@ -190,14 +184,14 @@ def main():
             "sensor_id": i,
             "estimated_pose_used_by_pipeline": {
                 "position_m": p_est.tolist(),
-                "rotation_camera_to_world": R_est.tolist(),
+                "rotation_sensor_to_world": R_est.tolist(),
             },
             "rays_cast": rays,
             "object_returns": hits,
             "estimated_surface_area_seen_m2": sensor_coverage_area,
             "visible_surface_samples": int(np.count_nonzero(sensor_visible)),
             "estimated_coverage_percent": sensor_coverage_percent,
-            "placement_method": "greedy_offline_oracle_benchmark",
+            "placement_method": "fixed_four_sensor_baseline",
             "selected_candidate_indices": selected_indices,
         })
 
@@ -244,9 +238,9 @@ def main():
     mobile_reports = []
 
     for i, position in enumerate(mobile_positions):
-        rotation = look_at_rotation(position, estimated_center)
+        rotation = look_at_lidar_rotation(position, estimated_center)
 
-        origins, directions = camera_rays(
+        origins, directions = lidar_rays(
             position, rotation, spec
         )
 
@@ -300,7 +294,7 @@ def main():
             ),
             "estimated_pose_used_by_pipeline": {
                 "position_m": p_est.tolist(),
-                "rotation_camera_to_world": R_est.tolist(),
+                "rotation_sensor_to_world": R_est.tolist(),
             },
         })
 
@@ -318,7 +312,7 @@ def main():
 
     print("Mobile sensor strategy:", args.mobile_sensor)
     print(
-        "Initial four-camera coverage:",
+        "Initial four-LiDAR coverage:",
         round(initial_coverage_percent, 2), "%"
     )
     print(
@@ -411,7 +405,7 @@ def main():
     Path("output/run_report.json").write_text(json.dumps(report, indent=2))
     print(f"Exported {count:,} simulated sensor points to {args.output}")
     print("Run report: output/run_report.json")
-    print("Reminder: this is the fixed-camera bring-up milestone, not the final autonomous system.")
+    print("Reminder: this is the fixed-camera/LiDAR bring-up milestone, not the final autonomous system.")
 
 if __name__ == "__main__":
     main()
