@@ -8,6 +8,7 @@ import yaml
 from simulation.camera import CameraSpec, look_at_rotation, camera_rays, perturb_pose
 from simulation.raycasting import simulate_depth_capture
 from pipeline.export import reconstruct_world_points, export_ply
+from simulation.coverage import estimate_surface_coverage
 
 def load_mesh(path, name):
     mesh = trimesh.load_mesh(path, process=False)
@@ -70,8 +71,19 @@ def main():
     ]
     target = np.array([0.0, 0.0, 8.0])
     all_pipeline_points = []
-    all_seen_faces = []
+
     total_surface_area = float(np.sum(obj.area_faces))
+
+    # Uniform random samples across the object's surface.
+    # Each sample represents approximately the same surface area.
+    coverage_samples, _ = trimesh.sample.sample_surface(
+        obj,
+        20000,
+        seed=args.seed + 10000,
+    )
+
+    coverage_union = np.zeros(len(coverage_samples), dtype=bool)
+
     report = {
         "prototype": "fixed_camera_depth_raycast",
         "seed": args.seed,
@@ -90,10 +102,21 @@ def main():
             obj, hangar, origins, directions, spec, rng
         )
 
-        visible_faces = np.unique(visible_faces[visible_faces >= 0])
-        all_seen_faces.extend(visible_faces.tolist())
+        sensor_visible = estimate_surface_coverage(
+            obj,
+            hangar,
+            coverage_samples,
+            position,
+            rotation,
+            spec,
+        )
 
-        sensor_coverage_area = float(np.sum(obj.area_faces[visible_faces]))
+        coverage_union |= sensor_visible
+
+        sensor_coverage_percent = 100.0 * np.mean(sensor_visible)
+        sensor_coverage_area = (
+                total_surface_area * np.mean(sensor_visible)
+        )
 
         # Pipeline-side pose estimate: only noisy estimated pose is used for reconstruction.
         p_est, R_est = perturb_pose(position, rotation, spec, rng)
@@ -113,31 +136,26 @@ def main():
             },
             "rays_cast": rays,
             "object_returns": hits,
-            "unique_triangles_seen": int(len(visible_faces)),
             "estimated_surface_area_seen_m2": sensor_coverage_area,
-            "estimated_coverage_percent": (
-                100.0 * sensor_coverage_area / total_surface_area
-                if total_surface_area > 0 else 0.0
-            ),
+            "visible_surface_samples": int(np.count_nonzero(sensor_visible)),
+            "estimated_coverage_percent": sensor_coverage_percent,
         })
 
     points = np.vstack(all_pipeline_points) if all_pipeline_points else np.empty((0, 3))
     count = export_ply(points, args.output)
     report["total_points"] = count
-    unique_seen_faces = np.unique(all_seen_faces)
-    covered_area = float(np.sum(obj.area_faces[unique_seen_faces]))
+    covered_fraction = float(np.mean(coverage_union))
+    covered_area = total_surface_area * covered_fraction
 
     report["coverage"] = {
         "total_surface_area_m2": total_surface_area,
         "estimated_covered_area_m2": covered_area,
-        "unique_triangles_seen": int(len(unique_seen_faces)),
-        "total_triangles": int(len(obj.faces)),
-        "estimated_coverage_percent": (
-            100.0 * covered_area / total_surface_area
-            if total_surface_area > 0 else 0.0
-        ),
-        "method": "triangle_hit_area_estimate"
+        "surface_samples": int(len(coverage_samples)),
+        "visible_surface_samples": int(np.count_nonzero(coverage_union)),
+        "estimated_coverage_percent": 100.0 * covered_fraction,
+        "method": "uniform_area_surface_sampling_with_ray_visibility",
     }
+
     report["output_ply"] = str(args.output)
     Path("output").mkdir(exist_ok=True)
     Path("output/run_report.json").write_text(json.dumps(report, indent=2))
