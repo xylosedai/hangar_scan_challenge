@@ -1,0 +1,149 @@
+import argparse
+import json
+from pathlib import Path
+import numpy as np
+import trimesh
+import yaml
+
+from simulation.camera import CameraSpec, look_at_rotation, camera_rays, perturb_pose
+from simulation.raycasting import simulate_depth_capture
+from pipeline.export import reconstruct_world_points, export_ply
+
+def load_mesh(path, name):
+    mesh = trimesh.load_mesh(path, process=False)
+    if not isinstance(mesh, trimesh.Trimesh) or len(mesh.faces) == 0:
+        raise RuntimeError(f"{name} did not load as a non-empty triangle mesh: {path}")
+    return mesh
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--hangar", required=True)
+    ap.add_argument("--object", required=True)
+    ap.add_argument("--config", default="config/sensors.yaml")
+    ap.add_argument("--output", default="output/scan.ply")
+    ap.add_argument("--seed", type=int, default=7)
+    args = ap.parse_args()
+
+    rng = np.random.default_rng(args.seed)
+    hangar = load_mesh(args.hangar, "Hangar")
+    obj = load_mesh(args.object, "Object")
+
+    # Development placement: randomized horizontal position and heading.
+    # The object remains at its original height.
+    obj = obj.copy()
+
+    # Center the object around its own XY origin.
+    center_xy = obj.bounding_box.centroid[:2].copy()
+    obj.apply_translation([-center_xy[0], -center_xy[1], 0.0])
+
+    # Random heading around the vertical (Z) axis.
+    heading = rng.uniform(0.0, 2.0 * np.pi)
+    rotation = trimesh.transformations.rotation_matrix(
+        heading, [0, 0, 1]
+    )
+    obj.apply_transform(rotation)
+
+    # Random horizontal position, keeping the object near the hangar center.
+    object_x = rng.uniform(-4.0, 4.0)
+    object_y = rng.uniform(-4.0, 4.0)
+    obj.apply_translation([object_x, object_y, 0.0])
+
+    cfg = yaml.safe_load(Path(args.config).read_text())["sensor"]
+    spec = CameraSpec(
+        horizontal_fov_deg=cfg["horizontal_fov_deg"],
+        vertical_fov_deg=cfg["vertical_fov_deg"],
+        width=cfg["image_width_px"],
+        height=cfg["image_height_px"],
+        min_range_m=cfg["min_range_m"],
+        max_range_m=cfg["max_range_m"],
+        range_noise_sigma_m=cfg["range_noise_sigma_m"],
+        pose_position_sigma_m=cfg["pose_position_sigma_m"],
+        pose_angle_sigma_deg=cfg["pose_angle_sigma_deg"],
+    )
+
+    # Four fixed viewpoints inside the hangar. These are provisional test poses.
+    camera_positions = [
+        (-38.0, -34.0, 20.0),
+        ( 38.0, -34.0, 20.0),
+        (-38.0,  34.0, 20.0),
+        ( 38.0,  34.0, 20.0),
+    ]
+    target = np.array([0.0, 0.0, 8.0])
+    all_pipeline_points = []
+    all_seen_faces = []
+    total_surface_area = float(np.sum(obj.area_faces))
+    report = {
+        "prototype": "fixed_camera_depth_raycast",
+        "seed": args.seed,
+        "sensor_model": cfg["model"],
+        "warning": "Provisional sensor model and fixed centered object placement; not final challenge-compliant configuration.",
+        "sensors": [],
+    }
+
+    for i, position in enumerate(camera_positions):
+        position = np.asarray(position, dtype=float)
+        rotation = look_at_rotation(position, target)
+        origins, directions = camera_rays(position, rotation, spec)
+
+        # Truth-side simulation: object and hangar meshes are used only to synthesize returns.
+        measured_points, hits, rays, visible_faces = simulate_depth_capture(
+            obj, hangar, origins, directions, spec, rng
+        )
+
+        visible_faces = np.unique(visible_faces[visible_faces >= 0])
+        all_seen_faces.extend(visible_faces.tolist())
+
+        sensor_coverage_area = float(np.sum(obj.area_faces[visible_faces]))
+
+        # Pipeline-side pose estimate: only noisy estimated pose is used for reconstruction.
+        p_est, R_est = perturb_pose(position, rotation, spec, rng)
+        # Convert the simulated measurement into the sensor's local frame on the
+        # simulator side. Only local measurements and the noisy pose estimate cross
+        # into the pipeline.
+        points_sensor_frame = (measured_points - position) @ rotation
+        pipeline_points = reconstruct_world_points(
+            points_sensor_frame, p_est, R_est
+        )
+        all_pipeline_points.append(pipeline_points)
+        report["sensors"].append({
+            "sensor_id": i,
+            "estimated_pose_used_by_pipeline": {
+                "position_m": p_est.tolist(),
+                "rotation_camera_to_world": R_est.tolist(),
+            },
+            "rays_cast": rays,
+            "object_returns": hits,
+            "unique_triangles_seen": int(len(visible_faces)),
+            "estimated_surface_area_seen_m2": sensor_coverage_area,
+            "estimated_coverage_percent": (
+                100.0 * sensor_coverage_area / total_surface_area
+                if total_surface_area > 0 else 0.0
+            ),
+        })
+
+    points = np.vstack(all_pipeline_points) if all_pipeline_points else np.empty((0, 3))
+    count = export_ply(points, args.output)
+    report["total_points"] = count
+    unique_seen_faces = np.unique(all_seen_faces)
+    covered_area = float(np.sum(obj.area_faces[unique_seen_faces]))
+
+    report["coverage"] = {
+        "total_surface_area_m2": total_surface_area,
+        "estimated_covered_area_m2": covered_area,
+        "unique_triangles_seen": int(len(unique_seen_faces)),
+        "total_triangles": int(len(obj.faces)),
+        "estimated_coverage_percent": (
+            100.0 * covered_area / total_surface_area
+            if total_surface_area > 0 else 0.0
+        ),
+        "method": "triangle_hit_area_estimate"
+    }
+    report["output_ply"] = str(args.output)
+    Path("output").mkdir(exist_ok=True)
+    Path("output/run_report.json").write_text(json.dumps(report, indent=2))
+    print(f"Exported {count:,} simulated sensor points to {args.output}")
+    print("Run report: output/run_report.json")
+    print("Reminder: this is the fixed-camera bring-up milestone, not the final autonomous system.")
+
+if __name__ == "__main__":
+    main()
