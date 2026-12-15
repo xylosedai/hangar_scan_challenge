@@ -1,69 +1,84 @@
-# Hangar Scan Challenge — starter prototype
+# Hangar Scan Challenge prototype
 
-This is the first engineering milestone: load the hangar and sample aircraft meshes, simulate four fixed pinhole depth cameras, generate noisy sensor returns, and export a merged PLY.
+This repository is a simulation prototype for the GreyMatter Robotics Hangar Scan Challenge. It generates a stitched PLY from simulated Ouster OS1-128 LiDAR returns, with an optional AS1/AT960 metrology stage. The sample aircraft is supplied only as simulator ground truth; operational patch planning consumes measured points and estimated geometry.
 
-## Important boundary
+## Run locally
 
-- `simulation/` is the **truth side**. It may load the object STL and raycast against it to create simulated measurements.
-- `pipeline/` receives only measured points and estimated sensor poses. It does not import, open, or inspect the object STL.
-- The aircraft is centered in X/Y and placed on the hangar floor for this first development run. Object search, randomized pose, realistic product selection, mobile scanning, robust collision checking, registration, and the web UI are not implemented yet.
-
-This is a deliberately small first milestone, not a claim that the complete challenge is solved.
-
-## Requirements
-
-Use Python 3.11 or 3.12 in a virtual environment. Open3D and some geometry dependencies may not yet support every Python release equally well.
-
-Ubuntu/Debian:
+Use Python 3.11 or 3.12. Install the packages in `requirements.txt` in a virtual environment, then run:
 
 ```bash
-sudo apt update
-sudo apt install -y python3-venv python3-dev build-essential libspatialindex-dev
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-pip install -r requirements.txt
+python main.py \
+  --hangar assets/Hangar_model.stl \
+  --object assets/b787_10.stl \
+  --config config/sensors.yaml \
+  --seed 42 \
+  --layout corners \
+  --mobile-sensor viewpoint \
+  --output output/scan.ply
 ```
 
-## Files
+The run writes `scan.ply`, `run_report.json`, and the optional `coverage_samples.ply` visualization next to the selected output PLY. The scan PLY contains only simulated sensor returns. The coverage visualization contains ground-truth surface samples and is an evaluation artifact; do not submit it as the scan.
 
-Copy the supplied challenge assets into `assets/`:
-
-```text
-assets/Hangar_model.stl
-assets/b787_10.stl
-```
-
-The supplied `scan.ply` is a reference output only; this prototype does not use it as input.
-
-## Run
+To run the optional, patch-capped AS1/AT960 pilot:
 
 ```bash
-python main.py --hangar assets/Hangar_model.stl --object assets/b787_10.stl
+python main.py \
+  --hangar assets/Hangar_model.stl --object assets/b787_10.stl \
+  --config config/sensors.yaml --tracker-config config/tracker.yaml \
+  --seed 42 --mobile-sensor none --metrology as1 --platform hybrid \
+  --max-as1-patches 48 --output output/hybrid/scan.ply
 ```
 
-Output:
+This prototype includes a tracker station visibility and station-frame calibration model, and synthesizes AS1 line scans from rays. It does not yet simulate a moving target handoff between AT960 stations or solid CAD swept-volume collision checking. See [the architecture assessment](docs/hybrid_architecture.md) for hardware assumptions, the pilot score, limitations, cost estimates, and the recommended next step.
 
-```text
-output/scan.ply
-output/run_report.json
+To launch the upload interface locally:
+
+```bash
+python app.py
 ```
 
-The PLY contains only simulated sensor returns. The report records sensor settings, hit counts, and estimated pose perturbations.
+The Gradio interface accepts an object STL, runs the same local pipeline, and offers the PLY and JSON report for download. The simulator uses the hangar asset bundled in this repository.
 
-## First prototype sensor model
+## Implementation boundary
 
-The four cameras currently use provisional parameters (90° horizontal FOV, 60° vertical FOV, 64×48 rays, 70 m maximum range, 10 mm range noise). These are placeholders for software bring-up, **not yet a selected commercial product or a compliant final sensor configuration**. We will replace them with a real product and datasheet-backed values before submission.
+`simulation/` loads the object STL and hangar mesh to stage the sample test, synthesize ray returns, and calculate an offline visibility estimate. `pipeline/` receives sensor-frame returns and noisy estimated sensor poses; it does not load or inspect the object STL. Keep object geometry out of pipeline planning and reconstruction code. At test time the object STL is simulator ground truth, not a permissible system input.
 
-## Known limitations
+The current scan sequence uses four fixed sensor poses and optionally one mobile sensor. `viewpoint` bins measured returns onto six faces of an estimated oriented bounding box, then selects a reachable candidate with high estimated support on under-sampled faces while accounting for range and vertical FOV. Its score is an ordinal heuristic, not a prediction of real coverage gain. `rail` takes three additional stops along a conceptual ceiling rail; `none` disables the mobile scan. Object staging samples feasible floor positions and yaw angles, rejecting placements whose bounding box crosses conservative hangar bounds. A large object such as the supplied 787 naturally has a much smaller feasible placement region than a small part. This is simulator test staging, not an autonomous search implementation for arbitrary layouts.
 
-1. The sample aircraft is centered and not randomized yet.
-2. The cameras are fixed and have coarse angular sampling.
-3. The initial ray model is a simplified depth camera, not a complete optical simulation.
-4. The first version does not yet implement object search, occlusion-aware multi-view planning, robot motion, or full Rule 17 collision auditing.
-5. Registration is not needed for this first run because sensor poses are known by the simulator; the simulator converts each hit to sensor coordinates, and the pipeline reconstructs world points using only noisy pose estimates. We will add registration as the next milestone.
-6. If ray queries fail because no spatial index is installed, check that `rtree` installed successfully.
+## Current prototype status
 
-## Rule-compliance design
+Implemented: accelerated triangle-mesh raycasting, range noise, noisy pose estimates, point-cloud-derived object bounds, a point-cloud-driven additional viewpoint, sequential ICP refinement, optional configurable AS1 scan patches, AT960 station visibility/frame calibration, PLY output, JSON run reports, an offline 3 mm/100 mm evaluator, and a Gradio upload/download interface.
 
-The simulator's raycaster is allowed to use the object mesh to synthesize sensor measurements. The pipeline must not use object mesh vertices, faces, bounds, normals, or transforms. Keep that separation intact as the project grows.
+Known challenge gaps: the sensor noise and pose-error values are provisional; the simulated beam pattern uses uniform angular spacing rather than the exact per-unit calibration; localization is represented by synthetic pose perturbation rather than a modeled SLAM/fiducial/odometry system; the fixed scan arrangement and staging-based planner do not search arbitrary unknown layouts; robot/platform motion and real product models are not simulated; collision detection and collision logging are absent; and there is no complete commercial-hardware BOM/PDF, cost justification, or shareable deployed link. These omissions mean this repository is not yet a complete rules-compliant submission.
+
+`coverage.estimated_coverage_percent` in the JSON report is an offline, simulator-side visibility estimate from uniform ground-truth surface samples with a 50 mm ray-hit tolerance. It is not the judges' score, which measures whether exported point-cloud points lie within 3 mm of the object surface. Use it to compare visibility layouts only, not to claim scored coverage. The exported point coordinates include simulated range noise and pose error.
+
+## Offline score evaluation
+
+After a seeded simulation, run the separate evaluator with the same seed to reproduce simulator staging:
+
+```bash
+python evaluate_scan.py \
+  --hangar assets/Hangar_model.stl \
+  --object assets/b787_10.stl \
+  --scan output/scan.ply \
+  --seed 42 \
+  --samples 200000 \
+  --output output/scoring_report.json
+```
+
+This evaluator is explicitly offline and uses the object STL as ground truth. It does not feed geometry to `main.py`, the planner, or scan reconstruction. It reports nearest-surface point error, RMS over points at most 100 mm from the surface, points excluded beyond 100 mm, and Monte Carlo surface coverage within both 3 mm and 100 mm of the exported cloud. The surface coverage is sampled, not an exact exhaustive mesh integral; increase `--samples` to reduce sampling uncertainty.
+
+## Sensor configuration
+
+`config/sensors.yaml` records the selected product family, simulated scan settings, and provisional error assumptions. The OS1 Rev8 product catalog and product page are linked in that file. Validate the selected exact SKU's specifications and replace the provisional noise/localization values with a defensible measured model before submission. The current configuration uses four fixed units and one reused mobile unit (five distinct perception sensors total, within the 20-sensor limit).
+
+## Reproducibility and checks
+
+Runs use the supplied `--seed` for staging, surface sampling, range noise, and pose perturbation. Run the lightweight checks with:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+For a repeatable comparison, keep the Python/package versions, input assets, configuration, CLI arguments, and seed fixed. Open3D/Trimesh version differences may affect floating-point raycasting and registration results.

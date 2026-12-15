@@ -1,5 +1,6 @@
 import argparse
 import json
+import time
 from pathlib import Path
 import numpy as np
 import trimesh
@@ -16,8 +17,18 @@ from simulation.lidar import (
 from simulation.raycasting import simulate_depth_capture
 from pipeline.export import reconstruct_world_points, export_ply
 from simulation.coverage import estimate_surface_coverage
+from simulation.staging import stage_object_on_hangar_floor
 from pipeline.estimate import estimate_object_geometry
 from pipeline.viewpoint_planner import select_next_viewpoint
+from simulation.metrology import (
+    AS1Spec,
+    TrackerSpec,
+    audit_tracker_line_of_sight,
+    calibrate_tracker_stations,
+    observed_cloud_line_of_sight,
+    plan_as1_patches_from_cloud,
+    simulate_as1_patch,
+)
 
 
 def load_mesh(path, name):
@@ -27,6 +38,7 @@ def load_mesh(path, name):
     return mesh
 
 def main():
+    run_start = time.perf_counter()
     ap = argparse.ArgumentParser()
     ap.add_argument("--hangar", required=True)
     ap.add_argument("--object", required=True)
@@ -51,31 +63,21 @@ def main():
         default="viewpoint",
         help="Additional mobile sensor strategy",
     )
+    ap.add_argument("--metrology", choices=["none", "as1"], default="none")
+    ap.add_argument("--tracker-config", default="config/tracker.yaml")
+    ap.add_argument("--platform", choices=["mobile", "overhead", "hybrid"], default="hybrid")
+    ap.add_argument("--max-as1-patches", type=int, default=48)
     args = ap.parse_args()
 
     rng = np.random.default_rng(args.seed)
     hangar = load_mesh(args.hangar, "Hangar")
     obj = load_mesh(args.object, "Object")
 
-    # Development placement: randomized horizontal position and heading.
-    # The object remains at its original height.
-    obj = obj.copy()
-
-    # Center the object around its own XY origin.
-    center_xy = obj.bounding_box.centroid[:2].copy()
-    obj.apply_translation([-center_xy[0], -center_xy[1], 0.0])
-
-    # Random heading around the vertical (Z) axis.
-    heading = rng.uniform(0.0, 2.0 * np.pi)
-    rotation = trimesh.transformations.rotation_matrix(
-        heading, [0, 0, 1]
+    # Simulator-only scene staging. The scan pipeline receives no placement
+    # metadata; it must locate the object from sensor returns.
+    obj, _staging_metadata = stage_object_on_hangar_floor(
+        obj, hangar, rng
     )
-    obj.apply_transform(rotation)
-
-    # Random horizontal position, keeping the object near the hangar center.
-    object_x = rng.uniform(-4.0, 4.0)
-    object_y = rng.uniform(-4.0, 4.0)
-    obj.apply_translation([object_x, object_y, 0.0])
 
     cfg = yaml.safe_load(Path(args.config).read_text())["sensor"]
     spec = LidarSpec(
@@ -139,7 +141,7 @@ def main():
         "selected_candidate_indices": selected_indices,
         "seed": args.seed,
         "sensor_model": cfg["model"],
-        "warning": "Provisional sensor model and fixed centered object placement; not final challenge-compliant configuration.",
+        "warning": "Provisional sensor error model and incomplete autonomous search/collision simulation; not a final challenge-compliant configuration.",
         "sensors": [],
         "sensor_layout": args.layout,
     }
@@ -210,10 +212,13 @@ def main():
     estimated_center = estimated_geometry["center"]
 
     if args.mobile_sensor == "viewpoint":
-        next_position, viewpoint_angle = select_next_viewpoint(
+        next_position, viewpoint_score = select_next_viewpoint(
             estimated_geometry,
+            initial_points,
             camera_positions,
             hangar.bounds,
+            vertical_fov_deg=spec.vertical_fov_deg,
+            max_range_m=spec.max_range_m,
         )
         mobile_positions = [next_position]
 
@@ -290,6 +295,9 @@ def main():
             "position_m": position.tolist(),
             "rays_cast": rays,
             "object_returns": hits,
+            "planner_heuristic": (
+                viewpoint_score if args.mobile_sensor == "viewpoint" else None
+            ),
             "visible_surface_samples": int(
                 np.count_nonzero(visible)
             ),
@@ -367,15 +375,168 @@ def main():
         np.round(estimated_geometry["dimensions"], 2)
     )
 
-    registered_scans, registration_reports = register_scans(
-        all_pipeline_points
-    )
+    hybrid_report = None
+    if args.metrology == "as1":
+        tracker_cfg = yaml.safe_load(Path(args.tracker_config).read_text())
+        as1_cfg = tracker_cfg["as1"]
+        tracker_data = tracker_cfg["tracker"]
+        as1_spec = AS1Spec(
+            **as1_cfg["published"],
+            **{key: value for key, value in as1_cfg["assumptions"].items()
+               if key in AS1Spec.__dataclass_fields__},
+        )
+        tracker_spec = TrackerSpec(
+            horizontal_fov_deg=tracker_data["assumptions"]["tracker_sweep_horizontal_deg"],
+            vertical_fov_deg=tracker_data["assumptions"]["tracker_sweep_vertical_deg"],
+            as1_full_accuracy_range_m=tracker_data["published"]["as1_full_accuracy_range_m"],
+            tracker_measurement_rate_hz=tracker_data["published"]["tracker_measurement_rate_hz"],
+            paired_system_accuracy_mpe_m=tracker_data["published"]["paired_as1_system_mpe_m"],
+            **{key: value for key, value in tracker_data["assumptions"].items()
+               if key in TrackerSpec.__dataclass_fields__},
+        )
+        stations, station_fit, _ = calibrate_tracker_stations(
+            tracker_data["stations"], hangar.bounds, tracker_spec, rng,
+            control_count=tracker_data["assumptions"]["control_point_count"],
+        )
+        candidates = plan_as1_patches_from_cloud(
+            initial_points,
+            estimated_center,
+            spacing_m=as1_cfg["assumptions"]["patch_candidate_spacing_m"],
+            max_patches=max(1, args.max_as1_patches),
+        )
 
-    points = np.vstack(registered_scans)
+        # Platform reach envelopes are explicit engineering assumptions, not
+        # product specifications. Floor reach uses a MiR250 + UR10e envelope;
+        # overhead reach uses a custom gantry with 8 m vertical travel.
+        platform_counts = {"mobile": 0, "overhead": 0, "hybrid": 0}
+        reachable = []
+        for patch in candidates:
+            scan_origin = patch["center"] + patch["normal"] * as1_spec.nominal_standoff_m
+            floor_reachable = 0.10 <= scan_origin[2] <= 1.8
+            overhead_reachable = (
+                abs(scan_origin[0]) <= 32.0 and abs(scan_origin[1]) <= 30.0
+                and 2.5 <= scan_origin[2] <= 23.5
+            )
+            platform_counts["mobile"] += int(floor_reachable)
+            platform_counts["overhead"] += int(overhead_reachable)
+            platform_counts["hybrid"] += int(floor_reachable or overhead_reachable)
+            if args.platform == "mobile" and floor_reachable:
+                platform = "mobile"
+            elif args.platform == "overhead" and overhead_reachable:
+                platform = "overhead"
+            elif args.platform == "hybrid" and (floor_reachable or overhead_reachable):
+                platform = "overhead" if overhead_reachable and not floor_reachable else "mobile"
+            else:
+                continue
+            reachable.append((patch, platform, scan_origin))
+
+        scan_points_as1 = []
+        scan_records = []
+        truth_targets = []
+        previous_station_id = None
+        handoffs = []
+        simulated_scanner_object_collisions = 0
+        for patch_id, (patch, platform, scan_origin) in enumerate(reachable):
+            # Simulator collision check only; the scan planner never receives
+            # this result or queries the object mesh.
+            if bool(obj.contains(np.asarray(scan_origin)[None, :])[0]):
+                simulated_scanner_object_collisions += 1
+                scan_records.append({"patch_id": patch_id, "status": "scanner_origin_collision"})
+                continue
+            visible_stations = []
+            for station in stations:
+                clear, distance = observed_cloud_line_of_sight(
+                    station, scan_origin, initial_points, hangar, tracker_spec
+                )
+                if clear:
+                    visible_stations.append((distance, station))
+            if not visible_stations:
+                scan_records.append({"patch_id": patch_id, "status": "no_tracker_visibility"})
+                continue
+            _, station = min(visible_stations, key=lambda item: item[0])
+            truth_targets.append(scan_origin)
+            if previous_station_id is not None and station["station_id"] != previous_station_id:
+                handoffs.append({"from": previous_station_id, "to": station["station_id"], "patch_id": patch_id})
+            previous_station_id = station["station_id"]
+            patch_points, patch_report = simulate_as1_patch(
+                obj, hangar, patch["center"], patch["normal"], patch["tangent"],
+                station, as1_spec, tracker_spec, rng,
+            )
+            if len(patch_points):
+                scan_points_as1.append(patch_points)
+            scan_records.append({
+                "patch_id": patch_id,
+                "platform": platform,
+                "station_id": station["station_id"],
+                "estimated_scan_origin_m": scan_origin.tolist(),
+                **patch_report,
+            })
+
+        visibility, station_distances = audit_tracker_line_of_sight(
+            stations, truth_targets, hangar, obj, tracker_spec
+        ) if truth_targets else (np.zeros((0, len(stations)), dtype=bool), np.empty((0, len(stations))))
+        as1_points = np.vstack(scan_points_as1) if scan_points_as1 else np.empty((0, 3))
+        if len(as1_points) == 0:
+            raise RuntimeError("AS1 produced no points; inspect tracker visibility and planned patches.")
+        # AS1 coordinates already use the surveyed hangar frame. Coarse LiDAR
+        # returns are retained for planning only, never merged into this PLY.
+        points = as1_points
+        total_scan_time = sum(item.get("acquisition_time_s", 0.0) for item in scan_records)
+        hybrid_report = {
+            "architecture": "four fixed OS1 + mobile/overhead AS1 + multi-station AT960",
+            "planning_inputs": "measured LiDAR points, estimated object geometry, hangar STL only",
+            "platform_mode": args.platform,
+            "reachability_assumptions": {
+                "floor_mobile_endpoint_height_m": [0.10, 1.8],
+                "floor_mobile_arm_reach_m": 1.3,
+                "overhead_gantry_x_y_limits_m": [[-32, 32], [-30, 30]],
+                "overhead_gantry_scan_height_m": [2.5, 23.5],
+                "overhead_vertical_travel_m": 21.0,
+                "note": "Assumed envelopes for route feasibility; actual CAD collision model is not yet represented.",
+            },
+            "candidate_patch_count": len(candidates),
+            "reachable_patch_count_by_platform": platform_counts,
+            "tracker_station_count": len(stations),
+            "tracker_station_fit_offline": station_fit,
+            "tracker_station_frame_registration_rms_m_offline": float(np.sqrt(np.mean([
+                item["control_registration_rms_m_offline"] ** 2 for item in station_fit
+            ]))),
+            "tracker_visible_patch_count_offline": int(np.count_nonzero(np.any(visibility, axis=1))),
+            "tracker_patch_visibility_rate_offline": float(np.mean(np.any(visibility, axis=1))) if len(visibility) else 0.0,
+            "simulated_scanner_origin_object_collisions": simulated_scanner_object_collisions,
+            "minimum_tracker_distance_m_offline": float(np.min(station_distances)) if station_distances.size else None,
+            "station_handoffs": handoffs,
+            "total_acquisition_time_s": total_scan_time,
+            "estimated_total_time_s": total_scan_time + (len(reachable) * 12.0),
+            "estimated_transit_time_assumption": "12 s per patch including repositioning; not measured",
+            "estimated_point_count": int(len(points)),
+            "estimated_point_array_bytes": int(points.nbytes),
+            "as1_rays_cast": int(sum(item.get("rays", 0) for item in scan_records)),
+            "tracker_station_handoff_count": len(handoffs),
+            "handoff_overlap_verification": "not implemented; station changes are assignments, not verified dynamic handovers",
+            "uncertainty_model": {
+                "as1_sensor_accuracy_mpe_published": as1_spec.sensor_accuracy_mpe_m,
+                "as1_feature_accuracy_interpretation": "published feature metric modeled as patch-shared bounded bias; separate bounded point repeatability term is a simulation assumption",
+                "tracker_paired_system_accuracy_mpe_published": tracker_spec.paired_system_accuracy_mpe_m,
+                "tracker_pose_measurement": "range-dependent AT960 angular MPE plus ADM MPE, bounded vector perturbation",
+                "tracker_sweep_fov": "360 x 290 degree angular envelope is a simulation assumption; AT960 sources specify measurement volume and LOS behavior rather than camera-style FOV",
+                "tracker_calibration_and_target_errors": "separate configurable bounded terms",
+                "pose_orientation_error_assumption_deg": tracker_spec.unreported_pose_angle_mpe_deg,
+            },
+            "patches": scan_records,
+            "cost_note": "Indicative capital cost requires separate vendor quotes; 8 AT960 stations plus overhead gantry are expensive. See architecture assessment in README.",
+        }
+        report["hybrid_metrology"] = hybrid_report
+        registered_scans, registration_reports = [points], [{"method": "surveyed_tracker_frame", "accepted": True}]
+    else:
+        registered_scans, registration_reports = register_scans(all_pipeline_points)
+
+    if args.metrology != "as1":
+        points = np.vstack(registered_scans)
     count = export_ply(points, args.output)
 
     report["registration"] = {
-        "method": "sequential_point_to_point_icp",
+        "method": "surveyed_tracker_frame_no_cloud_icp" if args.metrology == "as1" else "sequential_point_to_point_icp",
         "reference_scan": 0,
         "voxel_size_m": 0.25,
         "max_correspondence_distance_m": 0.5,
@@ -390,7 +551,8 @@ def main():
     covered_fraction = float(np.mean(coverage_union))
     covered_area = total_surface_area * covered_fraction
 
-    # Export colored surface samples for coverage visualization.
+    # Export colored surface samples for coverage visualization. These are
+    # evaluation-only oracle samples and are not part of the submitted scan.
     coverage_cloud = o3d.geometry.PointCloud()
     coverage_cloud.points = o3d.utility.Vector3dVector(
         coverage_samples
@@ -402,9 +564,10 @@ def main():
 
     coverage_cloud.colors = o3d.utility.Vector3dVector(colors)
 
-    Path("output").mkdir(exist_ok=True)
+    output_dir = Path(args.output).parent
+    output_dir.mkdir(parents=True, exist_ok=True)
     o3d.io.write_point_cloud(
-        "output/coverage_samples.ply",
+        str(output_dir / "coverage_samples.ply"),
         coverage_cloud
     )
 
@@ -415,14 +578,22 @@ def main():
         "visible_surface_samples": int(np.count_nonzero(coverage_union)),
         "estimated_coverage_percent": 100.0 * covered_fraction,
         "method": "uniform_area_surface_sampling_with_ray_visibility",
+        "metric_note": (
+            "Simulator-side visibility estimate against ground-truth mesh; "
+            "not the judges' 3 mm coverage score of the exported PLY."
+        ),
     }
 
     report["output_ply"] = str(args.output)
-    Path("output").mkdir(exist_ok=True)
-    Path("output/run_report.json").write_text(json.dumps(report, indent=2))
+    report["wallclock_runtime_seconds"] = float(time.perf_counter() - run_start)
+    report_path = output_dir / "run_report.json"
+    report_path.write_text(json.dumps(report, indent=2))
     print(f"Exported {count:,} simulated sensor points to {args.output}")
-    print("Run report: output/run_report.json")
-    print("Reminder: this is the fixed-camera/LiDAR bring-up milestone, not the final autonomous system.")
+    print(f"Run report: {report_path}")
+    if args.metrology == "as1":
+        print("Hybrid pilot complete; see hybrid_metrology and offline score reports for its limits.")
+    else:
+        print("Reminder: this is the fixed-camera/LiDAR bring-up milestone, not the final autonomous system.")
 
 if __name__ == "__main__":
     main()

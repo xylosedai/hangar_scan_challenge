@@ -1,6 +1,10 @@
 sensor:
   model: "Ouster OS1-128 Rev8"
-  count: 4
+  product_datasheet: "https://data.ouster.io/downloads/product-catalog/product-catalog-rev8.pdf"
+  product_page: "https://ouster.com/products/hardware/os1"
+  fixed_sensor_count: 4
+  mobile_sensor_count: 1
+  total_distinct_sensor_count: 5
 
   horizontal_fov_deg: 360.0
   vertical_fov_deg: 45.0
@@ -11,7 +15,8 @@ sensor:
   min_range_m: 0.5
   max_range_m: 90.0
 
-  # Provisional simulation assumptions, not manufacturer specifications.
+  # These noise and localization figures are provisional simulation
+  # assumptions, not manufacturer specifications or a validated sensor model.
   range_noise_sigma_m: 0.010
   pose_position_sigma_m: 0.005
   pose_angle_sigma_deg: 0.10

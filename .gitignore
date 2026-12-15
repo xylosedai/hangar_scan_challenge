@@ -1,7 +1,6 @@
 .venv/
 __pycache__/
 *.pyc
-output/*.ply
-output/*.json
+output/
 .DS_Store
 app_runs/
