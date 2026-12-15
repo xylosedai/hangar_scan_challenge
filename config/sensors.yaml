@@ -5,7 +5,7 @@ sensor:
   count: 4
   horizontal_fov_deg: 90.0
   vertical_fov_deg: 60.0
-  image_width_px: 64
+  image_width_px: 68
   image_height_px: 48
   min_range_m: 0.5
   max_range_m: 70.0
