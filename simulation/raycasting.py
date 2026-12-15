@@ -1,6 +1,7 @@
 
 import numpy as np
 import open3d as o3d
+from simulation.lidar import range_noise_sigma
 
 
 # Cache acceleration structures so the hangar and object meshes are not
@@ -92,14 +93,24 @@ def simulate_depth_capture(object_mesh, hangar_mesh, origins, directions, spec, 
         & (obj_dist < hangar_dist)
     )
 
+    if spec.max_range_detection_probability < 1.0:
+        visible_ids = np.flatnonzero(visible)
+        normalized_range = np.clip(obj_dist[visible_ids] / spec.max_range_m, 0.0, 1.0)
+        # Only the endpoint detection probability is manufacturer-published;
+        # this smooth falloff between near range and max range is an assumption.
+        probability = 1.0 - (1.0 - spec.max_range_detection_probability) * (
+            normalized_range ** spec.detection_probability_falloff_exponent
+        )
+        detected = rng.random(len(visible_ids)) < probability
+        visible[visible_ids[~detected]] = False
+
     points = obj_points[visible]
     visible_faces = obj_faces[visible]
 
     if len(points):
         ray_ids = np.flatnonzero(visible)
-        noisy_ranges = obj_dist[visible] + rng.normal(
-            0.0, spec.range_noise_sigma_m, size=len(ray_ids)
-        )
+        range_sigmas = range_noise_sigma(obj_dist[visible], spec)
+        noisy_ranges = obj_dist[visible] + rng.normal(0.0, range_sigmas)
 
         points = (
             origins[ray_ids]

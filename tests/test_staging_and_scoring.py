@@ -81,7 +81,12 @@ class StagingAndScoringTests(unittest.TestCase):
         self.assertAlmostEqual(result["point_to_surface_rms_m"], 0.0, places=6)
         self.assertEqual(result["surface_samples_covered"], 2000)
         self.assertAlmostEqual(result["surface_coverage_percent_sampled"], 100.0)
+        self.assertAlmostEqual(result["surface_coverage_100mm_percent_sampled"], 100.0)
         self.assertEqual(result["points_excluded_over_100mm"], 0)
+        self.assertEqual(
+            sum(region["surface_samples"] for region in result["region_breakdown"].values()),
+            2000,
+        )
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ import numpy as np
 import trimesh
 
 from pipeline.export import export_ply, reconstruct_world_points
-from simulation.lidar import LidarSpec, lidar_rays
+from simulation.lidar import LidarSpec, lidar_rays, range_noise_sigma
 
 
 class PipelineTests(unittest.TestCase):
@@ -35,6 +35,16 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(origins.shape, (32, 3))
         self.assertEqual(directions.shape, (32, 3))
         np.testing.assert_allclose(np.linalg.norm(directions, axis=1), 1.0)
+
+    def test_range_banded_lidar_uncertainty_uses_distance_bins(self):
+        spec = LidarSpec(
+            range_noise_distance_edges_m=(1.0, 20.0, 50.0),
+            range_noise_sigma_by_band_m=(0.007, 0.010, 0.020, 0.050),
+        )
+        np.testing.assert_allclose(
+            range_noise_sigma(np.array([0.5, 5.0, 30.0, 60.0]), spec),
+            [0.007, 0.010, 0.020, 0.050],
+        )
 
     def test_export_writes_only_supplied_measurement_points(self):
         points = np.array([[1.0, 2.0, 3.0], [-4.0, 5.0, 6.0]])

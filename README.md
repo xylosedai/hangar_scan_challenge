@@ -31,6 +31,14 @@ python main.py \
 
 This prototype includes a tracker station visibility and station-frame calibration model, and synthesizes AS1 line scans from rays. It does not yet simulate a moving target handoff between AT960 stations or solid CAD swept-volume collision checking. See [the architecture assessment](docs/hybrid_architecture.md) for hardware assumptions, the pilot score, limitations, cost estimates, and the recommended next step.
 
+To compare the fixed multi-height OS1 sensor network layouts (including the existing four-sensor midpoint layout), run:
+
+```bash
+python run_fixed_network.py --seed 42 --output-dir output/fixed_network_seed42
+```
+
+This experiment pins a Gen 2 OS1 range-precision table and separately perturbs mount, sensor calibration, and hangar-frame registration. The 20-unit layout optimizer uses a uniform hangar-volume grid only. Aircraft mesh use is limited to sensor ray simulation and offline scoring. Results and regional score breakdown are described in [the fixed-network report](docs/fixed_network_experiment.md).
+
 To launch the upload interface locally:
 
 ```bash

@@ -41,6 +41,51 @@ def point_to_surface_distances(mesh, points, chunk_size=100000):
     return distances.astype(float)
 
 
+def _aircraft_region_labels(mesh, face_ids):
+    """Offline-only heuristic regions in the aircraft's PCA-aligned frame.
+
+    This is for reporting score by broad region, not operational perception.
+    Geometric labels are approximate because the provided STL lacks semantic
+    surface labels.
+    """
+    vertices = np.asarray(mesh.vertices, dtype=float)
+    center = vertices.mean(axis=0)
+    _, _, axes = np.linalg.svd(vertices - center, full_matrices=False)
+    longitudinal, lateral, vertical = axes
+    if vertical[2] < 0:
+        vertical = -vertical
+    if np.dot(np.cross(longitudinal, lateral), vertical) < 0:
+        lateral = -lateral
+
+    projected_vertices = (vertices - center) @ longitudinal
+    lo, hi = np.percentile(projected_vertices, [1, 99])
+    coords = (np.asarray(mesh.triangles_center)[face_ids] - center)
+    x = coords @ longitudinal
+    y = coords @ lateral
+    sample_normals = np.asarray(mesh.face_normals)[face_ids]
+    down = sample_normals @ vertical < -0.5
+    normalized_x = (x - lo) / max(hi - lo, 1e-9)
+
+    # The vertical fin identifies the tail end; orient the longitudinal axis
+    # so the high-tail end has normalized x near zero.
+    vert_proj = (vertices - center) @ vertical
+    tail_heights = []
+    for mask in (projected_vertices <= lo + 0.15 * (hi - lo),
+                 projected_vertices >= hi - 0.15 * (hi - lo)):
+        tail_heights.append(float(np.percentile(vert_proj[mask], 99.5)))
+    if tail_heights[0] < tail_heights[1]:
+        normalized_x = 1.0 - normalized_x
+
+    labels = np.full(len(face_ids), "fuselage", dtype=object)
+    labels[down] = "underside"
+    remaining = ~down
+    labels[remaining & (normalized_x < 0.17)] = "tail"
+    labels[remaining & (normalized_x > 0.86)] = "nose"
+    labels[remaining & (np.abs(y) > 5.5)
+           & (normalized_x >= 0.17) & (normalized_x <= 0.76)] = "wings"
+    return labels
+
+
 def evaluate_point_cloud(
     ground_truth_mesh,
     scan_points,
@@ -73,7 +118,7 @@ def evaluate_point_cloud(
         point_rms = float(np.sqrt(np.mean(np.square(scored_errors))))
         point_mean = float(np.mean(scored_errors))
 
-    surface_samples, _ = trimesh.sample.sample_surface(
+    surface_samples, sample_face_ids = trimesh.sample.sample_surface(
         ground_truth_mesh, sample_count, seed=seed
     )
     scan_tree = cKDTree(scan_points)
@@ -81,6 +126,22 @@ def evaluate_point_cloud(
     covered_count = int(np.count_nonzero(sample_distances <= coverage_tolerance_m))
     coverage_fraction = covered_count / float(sample_count)
     covered_100mm_count = int(np.count_nonzero(sample_distances <= max_scored_error_m))
+    region_labels = _aircraft_region_labels(ground_truth_mesh, sample_face_ids)
+    region_breakdown = {}
+    for region in ("fuselage", "wings", "tail", "nose", "underside"):
+        mask = region_labels == region
+        count = int(np.count_nonzero(mask))
+        if count:
+            region_breakdown[region] = {
+                "surface_samples": count,
+                "coverage_3mm_percent": float(
+                    100.0 * np.count_nonzero(sample_distances[mask] <= coverage_tolerance_m) / count
+                ),
+                "coverage_100mm_percent": float(
+                    100.0 * np.count_nonzero(sample_distances[mask] <= max_scored_error_m) / count
+                ),
+                "labeling": "offline PCA and surface-normal heuristic; not semantic STL labels",
+            }
 
     return {
         "method": "offline_ground_truth_mesh_nearest_surface_and_sampled_coverage",
@@ -104,6 +165,7 @@ def evaluate_point_cloud(
             100.0 * covered_100mm_count / float(sample_count)
         ),
         "surface_samples_covered_100mm": covered_100mm_count,
+        "region_breakdown": region_breakdown,
         "surface_coverage_sampling_standard_error_percent": (
             100.0 * np.sqrt(coverage_fraction * (1.0 - coverage_fraction) / sample_count)
         ),
