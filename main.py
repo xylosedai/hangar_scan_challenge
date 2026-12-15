@@ -11,6 +11,8 @@ from simulation.raycasting import simulate_depth_capture
 from pipeline.export import reconstruct_world_points, export_ply
 from simulation.coverage import estimate_surface_coverage
 from simulation.placement import select_camera_positions
+from pipeline.estimate import estimate_object_geometry
+from pipeline.viewpoint_planner import select_next_viewpoint
 
 
 def load_mesh(path, name):
@@ -31,6 +33,12 @@ def main():
         choices=["fixed", "optimized"],
         default="fixed",
         help="Camera placement strategy",
+    )
+    ap.add_argument(
+        "--mobile-sensor",
+        choices=["viewpoint", "rail", "none"],
+        default="viewpoint",
+        help="Additional mobile sensor strategy",
     )
     args = ap.parse_args()
 
@@ -84,6 +92,7 @@ def main():
     )
 
     coverage_union = np.zeros(len(coverage_samples), dtype=bool)
+    initial_coverage_union = np.zeros(len(coverage_samples), dtype=bool)
 
     # Offline simulation benchmark: choose camera positions greedily.
     fixed_camera_positions = [
@@ -160,6 +169,7 @@ def main():
         )
 
         coverage_union |= sensor_visible
+        initial_coverage_union |= sensor_visible
 
         sensor_coverage_percent = 100.0 * np.mean(sensor_visible)
         sensor_coverage_area = (
@@ -190,6 +200,178 @@ def main():
             "placement_method": "greedy_offline_oracle_benchmark",
             "selected_candidate_indices": selected_indices,
         })
+
+
+    # ---------------------------------------------------------
+    # Mobile sensor experiment
+    # The planner receives only the initial point cloud and
+    # known hangar/rail geometry. Meshes are used only by the
+    # simulator to generate sensor measurements.
+    # ---------------------------------------------------------
+
+    initial_points = np.vstack(all_pipeline_points)
+
+    estimated_geometry = estimate_object_geometry(initial_points)
+    estimated_center = estimated_geometry["center"]
+
+    if args.mobile_sensor == "viewpoint":
+        next_position, viewpoint_angle = select_next_viewpoint(
+            estimated_geometry,
+            camera_positions,
+            hangar.bounds,
+        )
+        mobile_positions = [next_position]
+
+    elif args.mobile_sensor == "rail":
+        # Straight ceiling rail running along the hangar X axis.
+        rail_y = 0.0
+        rail_z = 27.0
+
+        rail_x_positions = np.linspace(-30.0, 30.0, 3)
+
+        mobile_positions = [
+            np.array([x, rail_y, rail_z])
+            for x in rail_x_positions
+        ]
+
+    else:
+        mobile_positions = []
+
+    mobile_coverage_union = np.zeros(
+        len(coverage_samples), dtype=bool
+    )
+
+    mobile_reports = []
+
+    for i, position in enumerate(mobile_positions):
+        rotation = look_at_rotation(position, estimated_center)
+
+        origins, directions = camera_rays(
+            position, rotation, spec
+        )
+
+        # Simulator-side measurement generation.
+        measured_points, hits, rays, _ = simulate_depth_capture(
+            obj,
+            hangar,
+            origins,
+            directions,
+            spec,
+            rng,
+        )
+
+        # Pipeline-side pose estimate and reconstruction.
+        p_est, R_est = perturb_pose(
+            position, rotation, spec, rng
+        )
+
+        points_sensor_frame = (
+            measured_points - position
+        ) @ rotation
+
+        pipeline_points = reconstruct_world_points(
+            points_sensor_frame,
+            p_est,
+            R_est,
+        )
+
+        all_pipeline_points.append(pipeline_points)
+
+        # Evaluation only: actual mesh is not given to the planner.
+        visible = estimate_surface_coverage(
+            obj,
+            hangar,
+            coverage_samples,
+            position,
+            rotation,
+            spec,
+        )
+
+        mobile_coverage_union |= visible
+        coverage_union |= visible
+
+        mobile_reports.append({
+            "stop": i,
+            "position_m": position.tolist(),
+            "rays_cast": rays,
+            "object_returns": hits,
+            "visible_surface_samples": int(
+                np.count_nonzero(visible)
+            ),
+            "estimated_pose_used_by_pipeline": {
+                "position_m": p_est.tolist(),
+                "rotation_camera_to_world": R_est.tolist(),
+            },
+        })
+
+    initial_coverage_percent = (
+        100.0 * np.mean(initial_coverage_union)
+    )
+
+    final_coverage_percent = (
+        100.0 * np.mean(coverage_union)
+    )
+
+    mobile_only_percent = (
+        100.0 * np.mean(mobile_coverage_union)
+    )
+
+    print("Mobile sensor strategy:", args.mobile_sensor)
+    print(
+        "Initial four-camera coverage:",
+        round(initial_coverage_percent, 2), "%"
+    )
+    print(
+        "Final coverage:",
+        round(final_coverage_percent, 2), "%"
+    )
+    print(
+        "Additional coverage gained:",
+        round(final_coverage_percent - initial_coverage_percent, 2),
+        "percentage points"
+    )
+
+    print(
+        "Mobile sensor stops:",
+        len(mobile_positions)
+    )
+
+    print(
+        "Mobile sensor returns:",
+        sum(item["object_returns"] for item in mobile_reports)
+    )
+
+    report["mobile_sensor"] = {
+        "strategy": args.mobile_sensor,
+        "stops": mobile_reports,
+        "rail_travel_distance_m": (
+            float(np.sum([
+                np.linalg.norm(
+                    mobile_positions[i + 1] - mobile_positions[i]
+                )
+                for i in range(len(mobile_positions) - 1)
+            ]))
+            if len(mobile_positions) > 1 else 0.0
+        ),
+        "estimated_mobile_only_coverage_percent": mobile_only_percent,
+        "initial_coverage_percent": initial_coverage_percent,
+        "final_coverage_percent": final_coverage_percent,
+        "additional_coverage_percentage_points": (
+            final_coverage_percent - initial_coverage_percent
+        ),
+    }
+
+    report["object_estimate"] = {
+        "center_m": estimated_geometry["center"].tolist(),
+        "dimensions_m": estimated_geometry["dimensions"].tolist(),
+        "point_count": estimated_geometry["point_count"],
+    }
+
+    print(
+        "Estimated object dimensions:",
+        np.round(estimated_geometry["dimensions"], 2)
+    )
+
 
     points = np.vstack(all_pipeline_points) if all_pipeline_points else np.empty((0, 3))
     count = export_ply(points, args.output)
