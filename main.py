@@ -5,6 +5,7 @@ import numpy as np
 import trimesh
 import yaml
 import open3d as o3d
+from pipeline.registration import register_scans
 
 from simulation.camera import perturb_pose
 from simulation.lidar import (
@@ -366,9 +367,25 @@ def main():
         np.round(estimated_geometry["dimensions"], 2)
     )
 
+    registered_scans, registration_reports = register_scans(
+        all_pipeline_points
+    )
 
-    points = np.vstack(all_pipeline_points) if all_pipeline_points else np.empty((0, 3))
+    points = np.vstack(registered_scans)
     count = export_ply(points, args.output)
+
+    report["registration"] = {
+        "method": "sequential_point_to_point_icp",
+        "reference_scan": 0,
+        "voxel_size_m": 0.25,
+        "max_correspondence_distance_m": 0.5,
+        "scans": registration_reports,
+        "accepted_corrections": sum(
+            item.get("accepted", False)
+            and item.get("method") != "reference_scan"
+            for item in registration_reports
+        ),
+    }
     report["total_points"] = count
     covered_fraction = float(np.mean(coverage_union))
     covered_area = total_surface_area * covered_fraction
