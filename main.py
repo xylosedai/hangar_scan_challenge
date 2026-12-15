@@ -4,11 +4,14 @@ from pathlib import Path
 import numpy as np
 import trimesh
 import yaml
+import open3d as o3d
 
 from simulation.camera import CameraSpec, look_at_rotation, camera_rays, perturb_pose
 from simulation.raycasting import simulate_depth_capture
 from pipeline.export import reconstruct_world_points, export_ply
 from simulation.coverage import estimate_surface_coverage
+from simulation.placement import select_camera_positions
+
 
 def load_mesh(path, name):
     mesh = trimesh.load_mesh(path, process=False)
@@ -23,6 +26,12 @@ def main():
     ap.add_argument("--config", default="config/sensors.yaml")
     ap.add_argument("--output", default="output/scan.ply")
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument(
+        "--placement",
+        choices=["fixed", "optimized"],
+        default="fixed",
+        help="Camera placement strategy",
+    )
     args = ap.parse_args()
 
     rng = np.random.default_rng(args.seed)
@@ -62,14 +71,6 @@ def main():
         pose_angle_sigma_deg=cfg["pose_angle_sigma_deg"],
     )
 
-    # Four fixed viewpoints inside the hangar. These are provisional test poses.
-    camera_positions = [
-        (-38.0, -34.0, 20.0),
-        ( 38.0, -34.0, 20.0),
-        (-38.0,  34.0, 20.0),
-        ( 38.0,  34.0, 20.0),
-    ]
-    target = np.array([0.0, 0.0, 8.0])
     all_pipeline_points = []
 
     total_surface_area = float(np.sum(obj.area_faces))
@@ -84,8 +85,55 @@ def main():
 
     coverage_union = np.zeros(len(coverage_samples), dtype=bool)
 
+    # Offline simulation benchmark: choose camera positions greedily.
+    fixed_camera_positions = [
+        (-38.0, -34.0, 20.0),
+        ( 38.0, -34.0, 20.0),
+        (-38.0,  34.0, 20.0),
+        ( 38.0,  34.0, 20.0),
+    ]
+
+    target = np.array([
+        hangar.bounds.mean(axis=0)[0],
+        hangar.bounds.mean(axis=0)[1],
+        8.0,
+    ])
+
+    if args.placement == "optimized":
+        camera_positions, optimizer_coverage, selected_indices = (
+            select_camera_positions(
+                obj,
+                hangar,
+                coverage_samples,
+                spec,
+                camera_count=4,
+            )
+        )
+        print("Selected camera candidate IDs:", selected_indices)
+    else:
+        camera_positions = fixed_camera_positions
+        selected_indices = []
+
+    print("Placement strategy:", args.placement)
+
+    target = np.array([
+        hangar.bounds.mean(axis=0)[0],
+        hangar.bounds.mean(axis=0)[1],
+        8.0,
+    ])
+
+    print("Selected camera candidate IDs:", selected_indices)
+    if args.placement == "optimized":
+        print(
+            "Optimizer predicted coverage:",
+            round(100 * np.mean(optimizer_coverage), 2),
+            "%",
+        )
+
     report = {
-        "prototype": "fixed_camera_depth_raycast",
+        "prototype": "depth_camera_raycast",
+        "placement_strategy": args.placement,
+        "selected_candidate_indices": selected_indices,
         "seed": args.seed,
         "sensor_model": cfg["model"],
         "warning": "Provisional sensor model and fixed centered object placement; not final challenge-compliant configuration.",
@@ -139,6 +187,8 @@ def main():
             "estimated_surface_area_seen_m2": sensor_coverage_area,
             "visible_surface_samples": int(np.count_nonzero(sensor_visible)),
             "estimated_coverage_percent": sensor_coverage_percent,
+            "placement_method": "greedy_offline_oracle_benchmark",
+            "selected_candidate_indices": selected_indices,
         })
 
     points = np.vstack(all_pipeline_points) if all_pipeline_points else np.empty((0, 3))
@@ -146,6 +196,24 @@ def main():
     report["total_points"] = count
     covered_fraction = float(np.mean(coverage_union))
     covered_area = total_surface_area * covered_fraction
+
+    # Export colored surface samples for coverage visualization.
+    coverage_cloud = o3d.geometry.PointCloud()
+    coverage_cloud.points = o3d.utility.Vector3dVector(
+        coverage_samples
+    )
+
+    colors = np.zeros((len(coverage_samples), 3))
+    colors[coverage_union] = [0.1, 0.8, 0.2]   # Green: covered
+    colors[~coverage_union] = [0.9, 0.1, 0.1]  # Red: uncovered
+
+    coverage_cloud.colors = o3d.utility.Vector3dVector(colors)
+
+    Path("output").mkdir(exist_ok=True)
+    o3d.io.write_point_cloud(
+        "output/coverage_samples.ply",
+        coverage_cloud
+    )
 
     report["coverage"] = {
         "total_surface_area_m2": total_surface_area,
