@@ -4,3 +4,4 @@ __pycache__/
 output/*.ply
 output/*.json
 .DS_Store
+app_runs/
