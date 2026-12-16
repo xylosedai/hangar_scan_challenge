@@ -101,8 +101,9 @@ class World:
         return ids, measured + noise
 
     # ---- spinning lidar ----------------------------------------------------
-    def lidar_scan(self, position, rotation, spec, frames=1):
+    def lidar_scan(self, position, rotation, spec, frames=1, blind_rear_deg=0.0):
         az = np.linspace(-np.pi, np.pi, spec["columns"], endpoint=False)
+        az = az[np.abs(az) <= np.pi - np.radians(blind_rear_deg)]     # own lift column
         half = np.radians(spec["vertical_fov_deg"]) / 2
         el = np.linspace(-half, half, spec["channels"])
         out = []
@@ -189,6 +190,18 @@ class World:
             points = local * ranges[:, None]
             points += noise[:, 1:] * (angle_sigma * dist / np.sqrt(2))[:, None].astype(np.float32)
             yield points
+
+    def runway_hangers(self):
+        """[x, y, z_top] of the rods that hang the crane runways from the roof structure."""
+        half = self.cfg["crane"]["y_limits_m"][1] + 1.5
+        z = self.cfg["crane"]["bridge_z_m"] + 0.80
+        rods = []
+        for x in np.arange(-33.0, 34.0, 11.0):
+            for y in (-half, half):
+                t, _ = cast(self._hangar_scene, np.array([x, y, z]), np.array([[0, 0, 1]], np.float32))
+                if np.isfinite(t[0]):
+                    rods.append([float(x), float(y), round(float(z + t[0]), 2)])
+        return rods
 
     # ---- collision oracle (simulator only) ---------------------------------
     def contact(self, points, margin=0.0):

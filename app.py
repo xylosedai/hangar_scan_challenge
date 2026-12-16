@@ -4,6 +4,7 @@ Runs continue in the background if the browser tab is closed; come back with the
 run ID to download the results.
 """
 
+import html
 import json
 import shutil
 import subprocess
@@ -40,21 +41,29 @@ def prune():
         shutil.rmtree(old, ignore_errors=True)
 
 
+def viewer(replay_path):
+    """The replay page inline. Gradio will not serve HTML files directly, so it goes in an iframe."""
+    text = html.escape(Path(replay_path).read_text(), quote=True)
+    return (f'<iframe srcdoc="{text}" sandbox="allow-scripts" title="3D replay" '
+            'style="width:100%;height:680px;border:0;border-radius:8px"></iframe>')
+
+
 def results(run_id):
     run_id = (run_id or "").strip()
     out = RUNS / run_id
     if not run_id.isalnum() or not out.is_dir():
-        return None, None, None, "No run with that ID."
+        return None, None, None, "No run with that ID.", ""
     log = (out / "live.log").read_text() if (out / "live.log").exists() else "Waiting for the previous run to finish"
     tail = "\n".join(log.splitlines()[-18:])
     if not (out / "exit_code").exists():
-        return None, None, None, tail
+        return None, None, None, tail, gr.skip()
     if (out / "exit_code").read_text() != "0":
-        return None, None, None, "Run failed:\n" + tail
+        return None, None, None, "Run failed:\n" + tail, ""
     report = json.loads((out / "run_report.json").read_text())
     tail += (f"\nCollisions: {len(report['collisions'])}. "
              f"Simulated mission time: {report['total_mission_time_min']} min.")
-    return str(out / "scan.ply"), str(out / "run_report.json"), str(out / "replay.html"), tail
+    return (str(out / "scan.ply"), str(out / "run_report.json"), str(out / "replay.html"), tail,
+            viewer(out / "replay.html"))
 
 
 def start(object_file, seed, quality):
@@ -82,7 +91,7 @@ with gr.Blocks(title="Hangar Scan Challenge") as demo:
         "Upload an object STL. The simulator places it in the hangar; the system then has to find it with its "
         "sensors, scan it and return one stitched point cloud.\n\n"
         "A full run takes tens of minutes and produces a large file. **Note the run ID**: the run continues if "
-        "you close the tab. Open the downloaded `replay.html` in a browser to watch the mission in 3D.")
+        "you close the tab. The 3D replay of the mission appears below the files when the run finishes.")
     with gr.Row():
         stl = gr.File(label="Object STL", file_types=[".stl"], type="filepath")
         with gr.Column():
@@ -96,9 +105,10 @@ with gr.Blocks(title="Hangar Scan Challenge") as demo:
     with gr.Row():
         ply = gr.File(label="Stitched point cloud (PLY)")
         report = gr.File(label="Run report")
-        replay = gr.File(label="3D replay")
-    button.click(start, [stl, seed, quality], [run_id, ply, report, replay, log], concurrency_limit=None)
-    check.click(results, run_id, [ply, report, replay, log])
+        replay = gr.File(label="3D replay (download)")
+    view = gr.HTML()
+    button.click(start, [stl, seed, quality], [run_id, ply, report, replay, log, view], concurrency_limit=None)
+    check.click(results, run_id, [ply, report, replay, log, view])
 
 
 if __name__ == "__main__":

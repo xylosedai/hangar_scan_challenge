@@ -21,7 +21,7 @@ python app.py        # web interface on http://localhost:7860
 ```
 
 Outputs next to the PLY: `run_report.json`, `mission.log` and `replay.html` (3D replay; open in a browser,
-needs internet access for the three.js library).
+needs internet access for the three.js library). The web interface shows the same replay on the page.
 
 Score a result (evaluation only, reads the object STL):
 
@@ -34,16 +34,17 @@ python -m pytest -q
 
 | Path | Contents |
 |---|---|
-| `run_mission.py` | Mission: discovery, station loop, rover and crane motion |
-| `pipeline/` | Estimation and planning. Never sees the object mesh |
+| `run_mission.py` | Mission: discovery, station loop, rover and crane motion commands |
+| `pipeline/` | Planning, localisation, pose solving, merging. Never sees the object mesh or true poses |
 | `simulation/world.py` | The only holder of the object mesh: sensor models and collision oracle |
+| `simulation/plant.py` | The true robot poses: actuators, odometry, contact detection |
 | `config/system.yaml` | Sensor and platform configuration, with datasheet links |
+| `replay/` | Builds the 3D replay page |
 | `docs/BOM_and_writeup.pdf` | Hardware bill of materials and system write-up |
-
-`main.py`, `run_fixed_network.py`, `view_*.py` and `simulation/{lidar,metrology,...}.py` are the earlier
-lidar and tracked-scanner experiments, kept for reference. The submitted system is `run_mission.py`.
 
 ## Third-party models
 
-Husky A300 and OS1 meshes are from [clearpath_common](https://github.com/clearpathrobotics/clearpath_common)
-(BSD-3-Clause, licences alongside the files).
+Husky A300 and OS1 meshes are from [clearpath_common](https://github.com/clearpathrobotics/clearpath_common),
+Ewellix lift meshes from [ewellix_lift_common](https://github.com/clearpathrobotics/ewellix_lift_common)
+(BSD-3-Clause, licences alongside the files). The FARO, crane and bracket models were made for this project by
+`tools/build_models.py`.

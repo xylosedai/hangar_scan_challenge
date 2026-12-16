@@ -4,8 +4,6 @@ import numpy as np
 import trimesh
 
 from evaluation.scoring import evaluate_point_cloud
-from pipeline.estimate import estimate_object_geometry
-from pipeline.viewpoint_planner import select_next_viewpoint
 from simulation.staging import stage_object_on_hangar_floor
 
 
@@ -52,25 +50,6 @@ class StagingAndScoringTests(unittest.TestCase):
         obj = trimesh.creation.box(extents=[22.0, 22.0, 2.0])
         with self.assertRaisesRegex(ValueError, "feasible object orientation"):
             stage_object_on_hangar_floor(obj, hangar, np.random.default_rng(1))
-
-    def test_viewpoint_planner_uses_observed_cloud_and_returns_in_hangar(self):
-        mesh = trimesh.creation.box(extents=[8.0, 4.0, 3.0])
-        points, _ = trimesh.sample.sample_surface(mesh, 3000, seed=3)
-        geometry = estimate_object_geometry(points)
-        bounds = np.array([[-40.5, -36.5, -0.5], [40.5, 36.5, 31.5]])
-        existing = [
-            [-38.0, -34.0, 20.0], [38.0, -34.0, 20.0],
-            [-38.0, 34.0, 20.0], [38.0, 34.0, 20.0],
-        ]
-
-        position, score = select_next_viewpoint(
-            geometry, points, existing, bounds, vertical_fov_deg=45.0
-        )
-
-        self.assertTrue(np.all(position >= bounds[0]))
-        self.assertTrue(np.all(position <= bounds[1]))
-        self.assertGreater(score["heuristic_score"], 0.0)
-        self.assertEqual(len(score["face_occupancy_fraction"]), 6)
 
     def test_evaluator_reports_surface_error_and_3mm_coverage(self):
         mesh = trimesh.creation.box(extents=[2.0, 1.0, 0.5])

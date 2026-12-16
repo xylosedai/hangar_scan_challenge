@@ -15,29 +15,34 @@ import numpy as np
 import trimesh
 import yaml
 
+from pipeline.localisation import Localiser, yaw_matrix
 from pipeline.mapping import HangarMap, SurfaceMap, remove_isolated
 from pipeline.merge import TiledCloud
-from pipeline.navigation import CELL, FloorGrid, HeightMap, distances_from, trace
+from pipeline.motion import move_time, keyframes
+from pipeline.navigation import FloorGrid, HeightMap, clear_line, distances_from, shortcut, trace
 from pipeline.planner import Planner, lattice
 from pipeline.resection import resect
-from simulation.lidar import look_at_lidar_rotation
 from simulation.robot_contacts import find_robot_contacts
-from simulation.robots import RoverBody, CraneBody
+from simulation.plant import Plant
 from simulation.world import World
 
 ROOT = Path(__file__).resolve().parent
 
 
-def yaw_matrix(yaw):
-    c, s = np.cos(yaw), np.sin(yaw)
-    return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]])
+def look_at_rotation(position, target):
+    """Sensor-to-world rotation of a fixed lidar: +X forward, +Z roughly up."""
+    forward = np.asarray(target, float) - position
+    forward /= np.linalg.norm(forward)
+    left = np.cross([0.0, 0.0, 1.0], forward)
+    left /= np.linalg.norm(left)
+    return np.column_stack((forward, left, np.cross(forward, left)))
 
 
 class Agent:
     def __init__(self, kind, index, position):
         self.kind, self.index = kind, index
         self.name = f"{kind}{index + 1}"
-        self.position = np.array(position, float)   # scanner optical centre, commanded
+        self.position = np.array(position, float)   # scanner optical centre, as the system believes it
         self.yaw = 0.0
         self.time = 0.0
         self.drive_time = 0.0
@@ -45,6 +50,7 @@ class Agent:
         self.distance = 0.0
         self.scans = 0
         self.active = True
+        self.nav = None                              # rover localiser
         self.track = []                              # replay keyframes
 
     def key(self):
@@ -66,32 +72,30 @@ class Mission:
         Path(args.output).parent.mkdir(parents=True, exist_ok=True)
         self.cloud = TiledCloud(voxel=args.voxel, workdir=Path(args.output).parent)
         rover = self.cfg["rover"]
-        radius = np.hypot(rover["length_m"], rover["width_m"]) / 2 + rover["clearance_m"]
+        radius = (np.hypot(rover["length_m"] / 2 + rover["chassis_offset_m"], rover["width_m"] / 2)
+                  + rover["clearance_m"])
         # Rovers drive with the lift lowered; the second grid says where it may be raised.
         self.grid = FloorGrid(self.map.bounds, self.map.obstacles, radius, rover["scanner_low_m"] + 0.35)
         self.tall = FloorGrid(self.map.bounds, self.map.obstacles, radius, rover["scanner_height_m"] + 0.45)
         self.height = HeightMap(self.map.bounds)
-        self.rover_body, self.crane_body = RoverBody(self.cfg), CraneBody(self.cfg)
-        self.collisions, self.stations, self.log_lines = [], [], []
+        self.plant = Plant(self.world, self.cfg, args.seed)
+        self.stations, self.log_lines, self.plans = [], [], []
+        self.reported = 0
 
     def log(self, message):
         self.log_lines.append(message)
         print(message, flush=True)
 
     # ---- registration -----------------------------------------------------
-    def pose_from_targets(self, true_position, true_rotation):
-        ids, measured = self.world.observe_targets(true_position, true_rotation)
+    def pose_from_targets(self, name):
+        ids, measured = self.plant.observe_targets(name)
         return resect(ids, measured, self.survey)
 
-    # ---- collisions -------------------------------------------------------
-    def check(self, name, points, when, position):
-        in_object, in_hangar = self.world.contact(points, 0.01)
-        for label, hits in (("object", in_object), ("hangar", in_hangar)):
-            if hits.any() and not any(c["robot"] == name and c["with"] == label
-                                      and when - c["time_s"] < 20 for c in self.collisions):
-                self.collisions.append({"robot": name, "with": label, "time_s": round(float(when), 1),
-                                        "position_m": np.round(position, 2).tolist()})
-                self.log(f"COLLISION {name} with {label} at t={when:.0f}s {np.round(position, 2)}")
+    def report_contacts(self):
+        """Contacts the simulator has detected since the last call."""
+        for c in self.plant.collisions[self.reported:]:
+            self.log(f"COLLISION {c['robot']} {c['part']} with {c['with']} at t={c['time_s']:.0f}s {c['position_m']}")
+        self.reported = len(self.plant.collisions)
 
     # ---- phase 1: find the object -----------------------------------------
     def discover(self, cranes):
@@ -99,8 +103,8 @@ class Mission:
         spec = self.cfg["fixed_lidar"]
         for position in spec["positions_m"]:
             position = np.array(position, float)
-            rotation = look_at_lidar_rotation(position, [0, 0, 0])
-            pose = self.pose_from_targets(position, rotation)
+            rotation = look_at_rotation(position, [0, 0, 0])
+            pose = resect(*self.world.observe_targets(position, rotation), self.survey)
             if pose is None:
                 continue
             local = self.world.lidar_scan(position, rotation, spec, frames=5)
@@ -118,16 +122,17 @@ class Mission:
             for y in (yl[0] / 2, yl[1] / 2):
                 crane = cranes[bridge]
                 duration = self.move_crane(crane, np.array([x, y, z]))
-                true_pos, true_rot = self.crane_true_pose(crane)
-                pose = self.pose_from_targets(true_pos, true_rot)
+                self.plant.park(crane.name)
+                pose = self.pose_from_targets(crane.name)
                 scan_s = self.planner_time(16, 1.0)
                 crane.time += scan_s
                 crane.scan_time += scan_s
                 crane.scans += 1
                 crane.key()
+                self.plant.mark(crane.name, crane.time)
                 if pose is None:
                     continue
-                for local in self.world.laser_scan(true_pos, true_rot, 16, keep_background=True):
+                for local in self.plant.laser_scan(crane.name, 16, keep_background=True):
                     points = self.map.foreground(local @ pose[1].T + pose[0], 0.04, 0.015)
                     survey_points.append(points)
                     views.append(pose[0])
@@ -145,46 +150,42 @@ class Mission:
                 "target_fit_rms_mm": round(pose[2] * 1000, 3), "targets_used": pose[3]}
 
     # ---- motion -----------------------------------------------------------
-    def crane_true_pose(self, crane):
-        sigma = self.cfg["crane"]["stop_pose_sigma_m"]
-        position = crane.position + self.rng.normal(0, sigma, 3)
-        rotation = yaw_matrix(crane.yaw + self.rng.normal(0, 0.003)) @ np.diag([1.0, -1.0, -1.0])
-        return position, rotation
-
     def move_crane(self, crane, goal):
         cfg = self.cfg["crane"]
         top = cfg["retracted_scanner_z_m"]
-        start_time, start = crane.time, crane.position.copy()
-        moved = np.linalg.norm(goal - start) > 0.01
-        if not moved:
+        start = crane.position.copy()
+        legs = [start, np.array([start[0], start[1], top]), np.array([goal[0], goal[1], top]), goal]
+        if np.linalg.norm(goal - start) < 0.01:
             return 0.0
-        legs = [np.array([start[0], start[1], top]), np.array([goal[0], goal[1], top]), goal]
-        for leg in legs:
-            delta = leg - crane.position
-            duration = max(abs(delta[0]) / cfg["bridge_speed_mps"],
-                           abs(delta[1]) / cfg["trolley_speed_mps"],
-                           abs(delta[2]) / cfg["mast_speed_mps"])
-            steps = max(int(np.ceil(np.linalg.norm(delta) / 0.4)), 1)
-            origin, t0 = crane.position.copy(), crane.time
-            for k in range(1, steps + 1):
-                p = origin + delta * k / steps
-                self.check(crane.name, self.crane_body.points(p), t0 + duration * k / steps, p)
-            crane.position = leg.copy()
-            crane.time += duration
+        self.plans.append({"agent": crane.name, "t": round(float(crane.time), 1),
+                           "p": [np.round(p, 2).tolist() for p in legs]})
+        began = crane.time
+        duration = self.plant.move_crane(crane.name, goal, began)
+        for leg in legs[1:]:
+            delta = np.abs(leg - crane.position)
+            if delta[2] > 1e-6:
+                crane.time += move_time(delta[2], cfg["mast_speed_mps"], cfg["mast_accel_mps2"])
+            else:
+                crane.time += move_time(delta[:2].max(), cfg["bridge_speed_mps"], cfg["bridge_accel_mps2"])
             crane.distance += float(np.linalg.norm(delta))
+            crane.position = leg.copy()
             crane.key()
-        crane.drive_time += crane.time - start_time
-        return crane.time - start_time
+        assert abs(crane.time - began - duration) < 0.1
+        crane.drive_time += duration
+        self.report_contacts()
+        return duration
 
-    def sense_from_rover(self, rover, position, yaw):
-        """OS1-32 sweep while driving; adds newly seen obstacles to the grid."""
-        spec = self.cfg["rover_lidar"]
-        true = np.array([position[0], position[1], 0.55])
-        true[:2] += self.rng.normal(0, 0.03, 2)
-        rotation = yaw_matrix(yaw)
-        local = self.world.lidar_scan(true, rotation, spec)
-        estimate = np.array([position[0], position[1], 0.55])
-        points = self.map.foreground(local @ rotation.T + estimate, 0.12)
+    def sense_from_rover(self, rover):
+        """One OS1 sweep: correct the rover's pose estimate, then add newly seen obstacles."""
+        cfg, spec = self.cfg["rover"], self.cfg["rover_lidar"]
+        local = self.plant.lidar(rover.name)
+        mount = np.array(cfg["lidar_mount_m"], float)
+        rover.nav.correct(local, mount)
+        rover.position[:2], rover.yaw = rover.nav.position, rover.nav.yaw
+        near = local[np.linalg.norm(local, axis=1) < spec["obstacle_range_m"]]
+        rotation = yaw_matrix(rover.yaw)
+        origin = np.array([*rover.position[:2], 0.0]) + rotation @ mount
+        points = self.map.foreground(near @ rotation.T + origin, 0.12)
         points = remove_isolated(points, 0.5)
         self.grid.add(points)
         self.tall.add(points)
@@ -194,9 +195,11 @@ class Mission:
         """Raise or lower the rover's scanner."""
         if abs(rover.position[2] - z) < 0.01:
             return
-        rover.time += abs(rover.position[2] - z) / self.cfg["rover"]["lift_speed_mps"]
+        rover.key()
+        rover.time += self.plant.lift(rover.name, z, rover.time)
         rover.position[2] = z
         rover.key()
+        self.report_contacts()
 
     def reserved(self, mover, agents):
         """Floor positions other robots occupy from the mover's current time onwards."""
@@ -219,47 +222,81 @@ class Mission:
         return np.unique(np.round(points[low, :2], 1), axis=0)
 
     def drive(self, rover, goal_cell, others):
-        """Follow a planned path, sensing on the way and replanning when blocked."""
+        """Turn-and-go along straight legs, localising and sensing on the way."""
         cfg = self.cfg["rover"]
-        start_time = rover.time
+        began = rover.time
+        goal = self.grid.centre(goal_cell)
         for _ in range(12):
+            self.sense_from_rover(rover)
             blocked = self.grid.blocked(others)
             start = self.grid.index(rover.position[:2])
             blocked[start[0], start[1]] = False
             if blocked[goal_cell[0], goal_cell[1]]:
-                return False
+                break
             dist, parent = distances_from(blocked, start)
             if not np.isfinite(dist[goal_cell[0], goal_cell[1]]):
-                return False
-            path = [self.grid.centre(c) for c in trace(parent, blocked.shape, goal_cell)]
-            replan = False
-            for n, xy in enumerate(path[1:], 1):
-                if n % 8 == 1:
-                    ahead = path[min(n + 3, len(path) - 1)] - rover.position[:2]
-                    self.sense_from_rover(rover, rover.position, np.arctan2(ahead[1], ahead[0]))
-                    fresh = self.grid.blocked(others)
-                    cells = [self.grid.index(p) for p in path[n:n + 14]]
-                    if any(fresh[c[0], c[1]] for c in cells):
-                        replan = True
-                        break
-                delta = xy - rover.position[:2]
-                length = float(np.linalg.norm(delta))
-                if length < 1e-6:
-                    continue
-                yaw = float(np.arctan2(delta[1], delta[0]))
-                turn = abs((yaw - rover.yaw + np.pi) % (2 * np.pi) - np.pi)
-                rover.time += length / cfg["speed_mps"] + turn / cfg["turn_rate_radps"]
-                rover.yaw = yaw
-                rover.position[:2] = xy
-                rover.distance += length
-                true_xy = xy + self.rng.normal(0, 0.02, 2)
-                self.check(rover.name, self.rover_body.points(true_xy, yaw, rover.position[2]), rover.time, rover.position)
-                rover.key()
-            if not replan:
-                rover.time += cfg["speed_mps"] / cfg["accel_mps2"]
-                rover.drive_time += rover.time - start_time
-                return True
+                break
+            cells = [self.grid.centre(c) for c in trace(parent, blocked.shape, goal_cell)]
+            path = shortcut(blocked, self.grid.origin, [rover.position[:2].copy(), *cells[1:]])
+            self.plans.append({"agent": rover.name, "t": round(float(rover.time), 1),
+                               "p": [np.round([*p, 0.05], 2).tolist() for p in path]})
+            if not self.follow(rover, path[1:], others):
+                continue                     # something new in the way: plan again
+            self.sense_from_rover(rover)
+            rover.key()
+            rover.drive_time += rover.time - began
+            return np.linalg.norm(rover.position[:2] - goal) < 0.6
+        rover.drive_time += rover.time - began
         return False
+
+    def follow(self, rover, vertices, others):
+        cfg = self.cfg["rover"]
+        for vertex in vertices:
+            delta = vertex - rover.position[:2]
+            length = float(np.linalg.norm(delta))
+            if length < 0.05:
+                continue
+            heading = float(np.arctan2(delta[1], delta[0]))
+            angle = (heading - rover.yaw + np.pi) % (2 * np.pi) - np.pi
+            rover.key()
+            rover.nav.turn(self.plant.turn(rover.name, angle, rover.time))
+            rover.time += move_time(angle, cfg["turn_rate_radps"], cfg["turn_accel_radps2"])
+            rover.yaw = rover.nav.yaw
+            rover.key()
+            # one continuous trapezoidal leg, localising about every 2 m
+            profile = keyframes(length, cfg["speed_mps"], cfg["accel_mps2"], 0.25)
+            done, t0 = 0, 0.0
+            while done < len(profile):
+                upto = done + 1
+                while upto < len(profile) and profile[upto - 1][1] - (profile[done - 1][1] if done else 0) < 2.0:
+                    upto += 1
+                s0 = profile[done - 1][1] if done else 0.0
+                chunk = [(t - t0, s - s0) for t, s in profile[done:upto]]
+                odometry, gyro = self.plant.drive(rover.name, chunk, rover.time)
+                rover.nav.drive(odometry)
+                rover.nav.turn(gyro)
+                rover.time += chunk[-1][0]
+                rover.distance += odometry
+                t0, done = profile[upto - 1][0], upto
+                self.sense_from_rover(rover)
+                rover.key()
+                self.report_contacts()
+                if done < len(profile):
+                    remaining = vertex - rover.position[:2]
+                    ahead = rover.position[:2] + remaining * min(1.0, 3.5 / max(np.linalg.norm(remaining), 1e-6))
+                    fresh = self.grid.blocked(others)
+                    here = self.grid.index(rover.position[:2])
+                    fresh[max(here[0] - 1, 0):here[0] + 2, max(here[1] - 1, 0):here[1] + 2] = False
+                    if not clear_line(fresh, self.grid.origin, rover.position[:2], ahead):
+                        rover.time += cfg["speed_mps"] / cfg["accel_mps2"]     # brake to a stop
+                        return False
+                    # steer back onto the leg if odometry or slip pulled the rover off it
+                    steer = float(np.arctan2(remaining[1], remaining[0]))
+                    correction = (steer - rover.yaw + np.pi) % (2 * np.pi) - np.pi
+                    if 0.01 < abs(correction) < 0.3:
+                        rover.nav.turn(self.plant.steer(rover.name, correction))
+                        rover.yaw = rover.nav.yaw
+        return True
 
     # ---- phase 2: scan ----------------------------------------------------
     def candidates(self, planner):
@@ -313,6 +350,12 @@ class Mission:
                   for i in range(cfg["rover"]["count"])]
         for agent in cranes + rovers:
             agent.key()
+        for crane in cranes:
+            self.plant.add_crane(crane.name, crane.position)
+        for rover in rovers:       # parked at surveyed home docks, facing the middle
+            rover.yaw = float(np.arctan2(-rover.position[1], -rover.position[0]))
+            rover.nav = Localiser(self.map, rover.position, rover.yaw)
+            self.plant.add_rover(rover.name, rover.position, rover.yaw)
 
         os1_points, survey_points, _ = self.discover(cranes)
         seen = np.vstack([p for p in survey_points if len(p)]) if any(len(p) for p in survey_points) else os1_points
@@ -332,9 +375,11 @@ class Mission:
         discovery_time = max(a.time for a in cranes)
         self.log(f"Object located: extent about {extent:.1f} m, {len(surface.points):,} surface cells, "
                  f"t={discovery_time:.0f}s")
+        self.discovery_time = discovery_time
         for rover in rovers:
             rover.time = discovery_time
             rover.key()
+            self.plant.mark(rover.name, discovery_time)
 
         planner = Planner(surface, cfg, seed=self.args.seed)
         explore = list(self.exploration_points(surface))
@@ -353,6 +398,7 @@ class Mission:
                 continue
             goal, divisor, gain, phase = choice
             before = agent.time
+            self.plant.mark(agent.name, before)          # it was waiting until now
             if agent.kind == "rover":
                 others = self.reserved(agent, rovers + cranes)
                 cell = self.grid.index(goal[:2])
@@ -361,29 +407,29 @@ class Mission:
                     used.add((agent.kind, tuple(np.round(goal, 1))))
                     agent.time += 1.0
                     continue
-                agent.yaw = float(self.rng.uniform(-np.pi, np.pi))
                 self.lift(agent, float(goal[2]))
-                sigma = cfg["rover"]["stop_pose_sigma_m"]
-                true_pos = agent.position + np.array([*self.rng.normal(0, sigma, 2), self.rng.normal(0, 0.005)])
-                true_rot = yaw_matrix(agent.yaw) @ look_tilt(self.rng)
+                self.plant.park(agent.name, agent.position)
             else:
                 self.move_crane(agent, goal)
-                true_pos, true_rot = self.crane_true_pose(agent)
+                self.plant.park(agent.name)
             travel = agent.time - before
             used.add((agent.kind, tuple(np.round(goal, 1))))
-            self.check(agent.name, self.scanner_points(agent, true_pos), agent.time, true_pos)
-            pose = self.pose_from_targets(true_pos, true_rot)
+            pose = self.pose_from_targets(agent.name)
             if pose is None:
                 self.log(f"{agent.name}: too few targets visible, station skipped")
                 continue
+            if agent.kind == "rover":      # the target fix also resets the driving estimate
+                agent.nav.reset(pose[0], np.arctan2(pose[1][1, 0], pose[1][0, 0]))
+                agent.position[:2], agent.yaw = agent.nav.position, agent.nav.yaw
             scan_s, window = planner.station_time(pose[0], divisor)
             agent.time += scan_s
             agent.scan_time += scan_s
             agent.scans += 1
             agent.key()
+            self.plant.mark(agent.name, agent.time)
             returns = 0
             fresh = []
-            for local in self.world.laser_scan(true_pos, true_rot, divisor, window=window):
+            for local in self.plant.laser_scan(agent.name, divisor, window=window):
                 points = (local @ pose[1].T.astype(np.float32) + pose[0].astype(np.float32))
                 points = points[points[:, 2] > 0.006]
                 returns += len(points)
@@ -456,9 +502,11 @@ class Mission:
                     continue
                 if goal[2] < self.height.under(goal[:2], cfg["crane"]["mast_radius_m"] + 0.5) + 0.7:
                     continue
+                c = cfg["crane"]
                 d = np.abs(goal - agent.position)
-                travel = max(d[0] / cfg["crane"]["bridge_speed_mps"], d[1] / cfg["crane"]["trolley_speed_mps"])
-                travel += (2 * cfg["crane"]["retracted_scanner_z_m"] - agent.position[2] - goal[2]) / cfg["crane"]["mast_speed_mps"]
+                travel = move_time(max(d[0], d[1]), c["bridge_speed_mps"], c["bridge_accel_mps2"])
+                for z in (agent.position[2], goal[2]):
+                    travel += move_time(c["retracted_scanner_z_m"] - z, c["mast_speed_mps"], c["mast_accel_mps2"])
                 options.append((goal, travel))
         options = [o for o in options if (agent.kind, tuple(np.round(o[0], 1))) not in used]
         if not options:
@@ -480,11 +528,6 @@ class Mission:
             return None
         return best[1], best[2], best[3], "coverage"
 
-    def scanner_points(self, agent, position):
-        if agent.kind == "rover":
-            return self.rover_body.points(position[:2], agent.yaw, position[2])
-        return self.crane_body.points(position)
-
     # ---- outputs ----------------------------------------------------------
     def finish(self, rovers, cranes, planner, discovery_time, extent, started):
         out = Path(self.args.output)
@@ -492,9 +535,11 @@ class Mission:
         count = self.cloud.write_ply(out)
         agents = rovers + cranes
         makespan = max(a.time for a in agents)
-        for contact in find_robot_contacts([(a.name, a.kind, a.track) for a in agents], self.cfg):
-            self.collisions.append(contact)
-            self.log(f"COLLISION {contact['robot']} with {contact['with']} at t={contact['time_s']:.0f}s")
+        self.report_contacts()
+        robots = self.plant.robots.values()
+        for contact in find_robot_contacts([(r.name, r.kind, r.track) for r in robots], self.cfg):
+            self.plant.collisions.append(contact)
+        self.report_contacts()
         rover_cfg, scanner = self.cfg["rover"], self.cfg["scanner"]
         batteries = {}
         for a in agents:
@@ -517,7 +562,10 @@ class Mission:
             "planner_note": "Self-estimate from the pipeline's own map; NOT the judges' 3 mm score.",
             "target_fit_rms_mm_median": round(float(np.median(fits)), 3) if fits else None,
             "perception_sensor_count": self.cfg["fixed_lidar"]["count"] + 2 * len(rovers) + len(cranes),
-            "collisions": self.collisions,
+            "collisions": self.plant.collisions,
+            "navigation_error_at_stops_m": {       # simulator-side check of the drive-time localiser
+                "median": round(float(np.median(self.plant.errors)), 3) if self.plant.errors else None,
+                "max": round(float(np.max(self.plant.errors)), 3) if self.plant.errors else None},
             "batteries": batteries,
             "agents": {a.name: {"scans": a.scans, "distance_m": round(a.distance, 1),
                                 "drive_s": round(a.drive_time, 1), "scan_s": round(a.scan_time, 1),
@@ -532,16 +580,8 @@ class Mission:
             build_replay(out.parent / "replay.html", self, agents, self.cloud.sample(60_000))
         self.cloud.close()
         self.log(f"Done: {count:,} points, {len(self.stations)} stations, mission {makespan/60:.1f} min, "
-                 f"{len(self.collisions)} collisions, compute {report['compute_wallclock_s']:.0f}s")
+                 f"{len(self.plant.collisions)} collisions, compute {report['compute_wallclock_s']:.0f}s")
         return report
-
-
-def look_tilt(rng, sigma=0.004):
-    """Small residual tilt of a scanner on a mobile mast."""
-    a, b = rng.normal(0, sigma, 2)
-    rx = np.array([[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]])
-    ry = np.array([[np.cos(b), 0, np.sin(b)], [0, 1, 0], [-np.sin(b), 0, np.cos(b)]])
-    return rx @ ry
 
 
 def parse(argv=None):

@@ -20,6 +20,7 @@ OS1 = link("https://www.ebay.com/itm/406943935536", "eBay listing, new, $6,525")
 CRANE = link("https://www.mazzellacompanies.com/learning-center/what-is-the-cost-of-an-overhead-crane/", "Mazzella crane cost guide ($40k-100k)")
 LIFT = link("https://automationdistribution.com/Ewellix-liftkit-ur-600-1100-601-vertical-axis-for-collaborative-robots-cobots/", "Automation Distribution listing")
 OWN = "Tentative engineering estimate (structure)"
+MAST = link("https://p7f.vogel.de/wcms/5e/c5/5ec5095917ad8/telescopic-mast-201904-de.pdf", "SERAPID TeleMast sheet (specs only)")
 
 # (item, make and model, quantity, unit price USD, source, notes / justification)
 ITEMS = [
@@ -31,7 +32,7 @@ ITEMS = [
      "PREMIUM. Carries a scanner under wings and fuselage, where the cranes cannot see. Commercial base with about "
      "16 h runtime, so no charging stop is needed. Fewer rovers would save money but lengthen the mission."),
     ("Rover lift column", "Ewellix LIFTKIT-UR-600 (600 mm stroke)", 4, 13873, LIFT,
-     "PREMIUM. Scanner at 0.85 m to work under low surfaces and 1.45 m elsewhere. In our 4.6 m table-like test "
+     "PREMIUM. Scanner at 0.87 m to work under low surfaces and 1.47 m elsewhere. In our 4.6 m table-like test "
      "structure, a fixed-height mast scored 62 % coverage and the lift scored over 90 %."),
     ("Navigation lidar (on rovers)", "Ouster OS1-32", 4, 6525, OS1,
      "3D obstacle sensing: a 2D safety lidar would miss overhangs such as engine nacelles."),
@@ -40,9 +41,13 @@ ITEMS = [
     ("Bridge crane (underslung, below existing crane)", "Konecranes or Demag single-girder, about 67 m span", 2, 100000, CRANE,
      "PREMIUM. Reaches upper surfaces without anything driving next to them. Price taken at the top of the guide's "
      "range because the span is unusually long; a vendor quote is required."),
-    ("Crane runway rails and supports", "Fabricated steel, two 77 m rails", 1, 60000, OWN, "Carries both bridges."),
-    ("Telescopic mast and trolley drive", "Custom, 16.7 m stroke", 2, 30000, OWN, "Lowers an inverted scanner."),
-    ("Rover brackets", "Lift and lidar mounting brackets", 4, 500, OWN, "Column base sits 0.15 m above the floor."),
+    ("Crane runway rails and hangers", "Fabricated steel, two 77 m rails", 1, 60000, OWN, "Hung from the roof structure; carries both bridges."),
+    ("Rigid-chain column and trolley drive", "Custom, 16.7 m stroke", 2, 30000, OWN,
+     "Lowers an inverted scanner; the chain stores in a magazine on the trolley. Not a catalogue item: the closest "
+     "published telescopic mast (" + MAST + ") strokes 9 m from a 3 m retracted height, so this needs vendor engineering."),
+    ("Rover brackets", "Lift adapter and lidar post", 4, 500, OWN,
+     "Column bolts to the floor of the Husky's open top tray; a 75 mm adapter carries the scanner; the OS1 sits on the front rim."),
+    ("Fixed lidar wall brackets", "0.4 m steel arm and plate", 4, 100, OWN, "Holds each corner lidar off the wall at 17 m."),
     ("Checkerboard targets", "Printed flat targets on walls and structure", results["target_count"], 20, OWN,
      "Fiducials used to solve every station pose."),
     ("Target survey and commissioning", "Total-station survey service", 1, 5000, OWN, "One-off."),
@@ -80,10 +85,11 @@ def p(text):
 story.append(Paragraph("System write-up", styles["Title"]))
 h("Architecture")
 p("Stop-and-scan survey with three kinds of platform: four fixed Ouster OS1-32 lidars for a first look, four Husky "
-  "A300 rovers carrying FARO Focus Premium scanners on lift columns (0.85 m or 1.45 m), and two underslung bridge cranes that lower an inverted "
+  "A300 rovers carrying FARO Focus Premium scanners on lift columns (0.87 m or 1.47 m), and two underslung bridge cranes that lower an inverted "
   "FARO from 17.7 m to as low as 1 m. The bridges run at 18.6 m, below the hangar's existing crane. The simulator "
-  "(simulation/) alone holds the object mesh. The pipeline (pipeline/, run_mission.py) receives sensor-frame points, "
-  "target observations, the hangar STL and the target survey.")
+  "(simulation/) alone holds the object mesh and the true robot poses. The pipeline (pipeline/, run_mission.py) sends "
+  "motion commands and receives what hardware would report: sensor-frame points, target observations, odometry and "
+  "gyro readings, plus the hangar STL and the target survey. A test checks that pipeline/ never imports the truth side.")
 h("Scan strategy")
 p("1. Fixed lidars and four coarse crane scans; returns not explained by the hangar map are the object. "
   "2. A sparse ring or grid of floor stations exposes undersides. 3. Greedy next-best-station planning: the observed "
@@ -94,19 +100,30 @@ p("1. Fixed lidars and four coarse crane scans; returns not explained by the han
 h("Position estimation")
 p("No simulator ground truth is used. At every stop the scanner measures checkerboard targets (surveyed with 0.5 mm "
   "error) and a range-weighted least-squares rigid fit with outlier rejection gives the 6-DoF pose. A station with too "
-  "few or nearly collinear targets is discarded. Rovers drive on odometry and their own lidar; that coarse estimate is "
-  "never used for stitching.")
+  "few or nearly collinear targets is discarded. While driving, each rover starts from a surveyed home dock, "
+  "integrates wheel odometry and a gyro (modelled with slip, bias and noise) and corrects x, y and heading by fitting "
+  "OS1 sweeps to the hangar mesh; returns from the object do not lie on the mesh and are rejected. The lidar mount has "
+  "a modelled 10 mm / 0.15 degree calibration error. This driving estimate is used to steer only, never for stitching. "
+  "Cranes use absolute encoders, with a modelled 20 mm error at each stop.")
 h("Registration and merging")
 p("All platforms register to the same surveyed target frame, so no cloud-to-cloud ICP is needed. Returns are "
   "transformed with the estimated pose and merged by keeping the first measured point in each 4 mm voxel. Points are "
   "never averaged or generated. Tiles stream to disk, so memory stays bounded.")
 h("Motion, collisions, time and energy")
-p("Rovers drive with the lift lowered and raise it only where the sensed map shows headroom. They plan with Dijkstra search on a 0.25 m grid built from the hangar mesh and sensed points, replanning when the "
-  "lidar finds an obstruction. Crane trolleys travel with the mast retracted and descend only over columns whose "
-  "observed height leaves clearance. Each robot reserves its upcoming path so others plan around it. Robot surfaces "
-  "are checked against the true object and hangar meshes along every move, and robots against each other over the "
-  "whole timeline; contacts are logged and shown in the replay. Mission time sums drive, crane and scan times per platform. "
-  "Battery use is reported per platform (scanner about 4 h per pack, rover about 16 h).")
+p("Every actuator follows a trapezoidal profile. Rover: 1.0 m/s (rated 2.0), 0.5 m/s2, turning on the spot at "
+  "0.8 rad/s, 1.0 rad/s2. Lift: 0.04 m/s (rated 0.08), 0.04 m/s2. Crane bridge and trolley: 0.5 m/s, 0.1 m/s2. Crane "
+  "column: 0.25 m/s, 0.05 m/s2. Speeds below ratings and the accelerations are our assumptions.")
+p("Rovers drive with the lift lowered and raise it only where the sensed map shows headroom. They plan with Dijkstra "
+  "search on a 0.25 m grid built from the hangar mesh and sensed points, shorten the route to straight legs, and replan "
+  "when the lidar finds an obstruction. Crane trolleys travel with the column retracted and descend only over spots "
+  "whose observed height leaves clearance. Each robot reserves its upcoming path so others plan around it.")
+p("The simulator checks each named part (chassis, lift column, lidar, scanner, girder, end trucks, trolley, column) "
+  "against the true object and hangar meshes along every move, including lift raising and turns, and robots against "
+  "each other over the whole timeline. Any contact is logged with its time and parts and marked in the replay. "
+  "No planned contact with the object is used; the only intended contacts are rover wheels on the floor, crane wheels "
+  "on the runway and wall brackets on the walls.")
+p("Mission time is the finish time of the last platform. Battery use is reported per platform (scanner about 4 h per "
+  "pack, rover about 16 h).")
 h("Sensor models")
 p("FARO: published ranging noise inflated 1.5 times, +/-1 mm range bias per station, 19 arcsec angular noise, 60 degree "
   "blind cone, 82 degree incidence limit, 1 million points/s (half the published maximum). Lidars: 2 cm range noise. "
@@ -122,10 +139,15 @@ t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.4, colors.grey), ("FONT", (0
 story.append(t)
 p("Faces resting on the floor cannot be seen and count against coverage.")
 h("Limitations")
-p("Simulation only. Not modelled: scanners blocked by other robots, mast sway and crane deflection during a scan, "
-  "mixed-pixel noise at edges, reflective or dark surfaces, and target damage or dirt. The long-span bridges and long "
-  "mast are the highest engineering risk. The lift column and FARO body in the replay are built from datasheet dimensions "
-  "because no public CAD model was available. The through-chassis lift bracket on the Husky needs mechanical design.")
+p("Simulation only. Not modelled: scanners or lidars blocked by other robots, column sway and crane deflection during a scan, "
+  "mixed-pixel noise at edges, reflective or dark surfaces, and target damage or dirt. The long-span bridges, the "
+  "16.7 m rigid-chain column and the load on the roof structure are the highest engineering risks and have not been "
+  "verified by a vendor.")
+h("Models in the 3D replay")
+p("Husky A300, Ouster OS1 and Ewellix lift links are the manufacturers' or Clearpath's published meshes (BSD-3-Clause). "
+  "No public CAD model was found for the FARO Focus: it is modelled from its datasheet dimensions with a fixed foot, a "
+  "turning head and a spinning mirror. Cranes, runway and brackets are custom equipment modelled by us, with moving "
+  "bridge, trolley, column and wheels. The collision check uses simpler envelopes around the same parts.")
 
 SimpleDocTemplate(str(ROOT / "docs/BOM_and_writeup.pdf"), pagesize=landscape(letter), leftMargin=28,
                   rightMargin=28, topMargin=28, bottomMargin=28).build(story)

@@ -33,11 +33,11 @@ def thin(mesh, faces):
 def build_replay(path, mission, agents, cloud):
     cfg = mission.cfg
     hangar, obj = mission.world.replay_meshes()
-    models = {name: soup(trimesh.load_mesh(MODELS / file, process=False)) for name, file in {
-        "chassis": "husky_a300/chassis.stl", "wheel_left": "husky_a300/wheel_left.stl",
-        "wheel_right": "husky_a300/wheel_right.stl", "os1": "ouster_os1/os1.stl",
-        "faro": "faro_focus/faro_focus.stl"}.items()}
+    models = {file[:-4].replace("/", "_"): soup(trimesh.load_mesh(MODELS / file, process=False))
+              for file in sorted(str(f.relative_to(MODELS)) for f in MODELS.rglob("*.stl"))}
     end = max(a.time for a in agents)
+    robots = mission.plant.robots
+    half = (hangar.bounds[1] - hangar.bounds[0])[:2] / 2
     data = {
         "duration": round(float(end), 1),
         "models": models,
@@ -45,15 +45,22 @@ def build_replay(path, mission, agents, cloud):
         "object": soup(thin(obj, 30000)),
         "cloud": b64(cloud),
         "targets": b64(mission.world.targets_true),
+        "half": np.round(half, 2).tolist(),
         "fixed": cfg["fixed_lidar"]["positions_m"],
         "fixed_vfov": cfg["fixed_lidar"]["vertical_fov_deg"],
+        "discovery": mission.discovery_time,
         "bridge_z": cfg["crane"]["bridge_z_m"],
         "y_limits": cfg["crane"]["y_limits_m"],
-        "agents": [{"name": a.name, "kind": a.kind, "track": a.track} for a in agents],
+        "hangers": mission.world.runway_hangers(),
+        "rover": {k: cfg["rover"][k] for k in ("chassis_offset_m", "column_base_z_m", "lidar_mount_m",
+                                               "scanner_low_m", "lidar_blind_rear_deg")},
+        # where the hardware really went (simulator truth), and the paths the software planned
+        "agents": [{"name": a.name, "kind": a.kind, "track": robots[a.name].track} for a in agents],
+        "plans": mission.plans,
         "stations": [{"agent": s["agent"], "start": s["start_s"], "scan": s["scan_s"],
                       "p": s["estimated_position_m"], "fit": s["target_fit_rms_mm"]}
                      for s in mission.stations],
-        "collisions": mission.collisions,
+        "collisions": mission.plant.collisions,
     }
     html = (ROOT / "replay/template.html").read_text()
     Path(path).write_text(html.replace("/*DATA*/null", json.dumps(data, separators=(",", ":"))))

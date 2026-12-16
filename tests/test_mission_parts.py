@@ -60,3 +60,27 @@ def test_two_rovers_crossing_are_reported():
     apart = [[0, 0, 5, 0.85, 0], [10, 10, 5, 0.85, 0]]
     assert find_robot_contacts([("rover1", "rover", a), ("rover2", "rover", b)], CONFIG)
     assert not find_robot_contacts([("rover1", "rover", a), ("rover2", "rover", apart)], CONFIG)
+
+
+def test_every_actuator_accelerates_and_brakes():
+    from pipeline.motion import keyframes, move_time
+    assert move_time(10, 1.0, 0.5) == 12.0                  # 10 s of travel plus 2 s of ramps
+    assert np.isclose(move_time(1.0, 1.0, 0.5), 2 * np.sqrt(2))
+    frames = keyframes(10, 1.0, 0.5, 0.5)
+    times, distance = np.array(frames).T
+    assert np.all(np.diff(times) > 0) and np.isclose(times[-1], 12.0) and np.isclose(distance[-1], 10)
+
+
+def test_localiser_recovers_a_drifted_pose_from_the_hangar_map(tmp_path):
+    from pipeline.localisation import Localiser, yaw_matrix
+    from pipeline.mapping import HangarMap
+    path = tmp_path / "block.stl"
+    trimesh.creation.box((3, 3, 2)).export(path)
+    world = World(ROOT / "assets/Hangar_model.stl", path, 1, CONFIG)
+    hangar = HangarMap(trimesh.load_mesh(ROOT / "assets/Hangar_model.stl", process=False))
+    position, yaw, mount = np.array([-20.0, 10.0]), 0.4, np.array([0.44, 0.0, 0.45])
+    origin = np.array([*position, 0.0]) + yaw_matrix(yaw) @ mount
+    sweep = world.lidar_scan(origin, yaw_matrix(yaw), CONFIG["rover_lidar"])
+    localiser = Localiser(hangar, position + [0.15, -0.1], yaw + 0.02)
+    assert localiser.correct(sweep, mount)
+    assert np.linalg.norm(localiser.position - position) < 0.02 and abs(localiser.yaw - yaw) < 0.002

@@ -13,7 +13,7 @@ fixed_lidar:
   min_range_m: 0.5
   max_range_m: 90
   range_noise_sigma_m: 0.02        # modelled
-  positions_m: [[-37, -33, 17], [37, -33, 17], [-37, 33, 17], [37, 33, 17]]
+  positions_m: [[-39.6, -35.6, 17], [39.6, -35.6, 17], [-39.6, 35.6, 17], [39.6, 35.6, 17]]   # 0.4 m wall brackets
 
 rover_lidar:
   model: Ouster OS1-32
@@ -23,7 +23,8 @@ rover_lidar:
   channels: 32
   columns: 512
   min_range_m: 0.5
-  max_range_m: 25                  # modelled: only near range is used for navigation
+  max_range_m: 90                  # published; used for localisation against the hangar map
+  obstacle_range_m: 25             # modelled: returns beyond this are not used for obstacles
   range_noise_sigma_m: 0.02        # modelled
 
 scanner:
@@ -59,18 +60,28 @@ rover:
   datasheet: https://docs.clearpathrobotics.com/docs_robots/outdoor_robots/husky/a300/user_manual_husky
   length_m: 0.99
   width_m: 0.698
-  scanner_height_m: 1.45           # scanner optical centre, lift raised (600 mm stroke)
-  scanner_low_m: 0.85              # lowered: 575 mm retracted column, base bracketed at 0.15 m; rovers drive like this
+  scanner_height_m: 1.47           # scanner optical centre, lift raised (600 mm stroke)
+  scanner_low_m: 0.87              # lowered: 575 mm retracted column + 125 mm to the optical centre; rovers drive like this
+  column_base_z_m: 0.17            # column bolted to the floor of the open top tray
+  chassis_offset_m: 0.10           # chassis centre sits this far ahead of the column axis
+  lidar_mount_m: [0.44, 0.0, 0.45] # OS1 on the front rim, relative to the column axis
+  lidar_blind_rear_deg: 12         # sector hidden behind the lift column
+  lidar_mount_error_m: 0.01        # modelled calibration error of the mount, unknown to the pipeline
+  lidar_mount_error_deg: 0.15
   lift_model: Ewellix LIFTKIT-UR-600
   lift_datasheet: https://www.crossco.com/wp-content/uploads/2020/09/Ewelix-Liftkit-Brochure-and-Technical-Specifications.pdf
   lift_speed_mps: 0.04             # modelled; published 0.08
+  lift_accel_mps2: 0.04            # modelled
   speed_mps: 1.0                   # published max 2.0
   accel_mps2: 0.5
   turn_rate_radps: 0.8
+  turn_accel_radps2: 1.0           # modelled
+  wheel_slip_sigma: 0.01           # modelled odometry scale error from slip, per segment
+  gyro_bias_dps: 0.01              # modelled
+  gyro_noise_rad: 0.002            # modelled, per motion segment
   battery_hours: 16.0              # 80 Ah option
   charge_hours: 8.0
   clearance_m: 0.35                # planning margin around the footprint
-  stop_pose_sigma_m: 0.05          # modelled localisation error when driving (not used for stitching)
   home_m: [[-37, -33], [37, -33], [-37, 33], [33, 33]]   # one per corner, clear of the stairs
 
 crane:                             # two underslung single-girder bridges on their own runway
@@ -84,6 +95,8 @@ crane:                             # two underslung single-girder bridges on the
   bridge_speed_mps: 0.5
   trolley_speed_mps: 0.5
   mast_speed_mps: 0.25
+  bridge_accel_mps2: 0.1           # modelled; bridge and trolley
+  mast_accel_mps2: 0.05            # modelled
   mast_radius_m: 0.20
   min_bridge_gap_m: 3.0
   stop_pose_sigma_m: 0.02

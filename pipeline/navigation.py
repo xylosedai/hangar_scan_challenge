@@ -101,3 +101,23 @@ class HeightMap:
         x0, y0 = np.maximum(i - r, 0)
         patch = self.top[x0:i[0] + r + 1, y0:i[1] + r + 1]
         return float(patch.max()) if patch.size else 0.0
+
+
+def clear_line(grid, origin, a, b):
+    """True if the straight segment a-b only crosses free cells."""
+    steps = max(int(np.linalg.norm(b - a) / (CELL / 3)), 1)
+    p = a + (b - a) * np.linspace(0, 1, steps + 1)[:, None]
+    i = np.clip(np.floor((p - origin) / CELL).astype(int), 0, np.array(grid.shape) - 1)
+    return not grid[i[:, 0], i[:, 1]].any()
+
+
+def shortcut(grid, origin, points):
+    """Fewest straight legs through a cell path, so the rover stops to turn less often."""
+    out, i = [points[0]], 0
+    while i < len(points) - 1:
+        j = len(points) - 1
+        while j > i + 1 and not clear_line(grid, origin, points[i], points[j]):
+            j -= 1
+        out.append(points[j])
+        i = j
+    return out
