@@ -1,131 +1,115 @@
+"""Web interface: upload an object STL, run the mission, download the results.
+
+Runs continue in the background if the browser tab is closed; come back with the
+run ID to download the results.
+"""
+
+import html
+import json
+import shutil
 import subprocess
 import sys
+import threading
+import time
 import uuid
 from pathlib import Path
 
 import gradio as gr
 
+ROOT = Path(__file__).resolve().parent
+RUNS = ROOT / "app_runs"
+RUNS.mkdir(exist_ok=True)
+KEEP_RUNS = 6
+ONE_AT_A_TIME = threading.Lock()
+QUALITY = {
+    "Full (scoring quality)": ["--voxel", "0.004", "--max-stations", "80"],
+    "Quick preview": ["--voxel", "0.010", "--max-stations", "24"],
+}
 
-PROJECT_DIR = Path(__file__).resolve().parent
-HANGAR_PATH = PROJECT_DIR / "assets" / "Hangar_model.stl"
-CONFIG_PATH = PROJECT_DIR / "config" / "sensors.yaml"
-RUNS_DIR = PROJECT_DIR / "app_runs"
 
-RUNS_DIR.mkdir(exist_ok=True)
+def worker(out, command):
+    with open(out / "live.log", "a") as log, ONE_AT_A_TIME:
+        log.write("Starting mission\n")
+        log.flush()
+        code = subprocess.call(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+    (out / "exit_code").write_text(str(code))
 
 
-def run_simulation(object_file, seed, layout, mobile_sensor):
-    if not object_file:
+def prune():
+    finished = sorted((d for d in RUNS.iterdir() if (d / "exit_code").exists()), key=lambda d: d.stat().st_mtime)
+    for old in finished[:-KEEP_RUNS]:
+        shutil.rmtree(old, ignore_errors=True)
+
+
+def viewer(replay_path):
+    """The replay page inline. Gradio will not serve HTML files directly, so it goes in an iframe."""
+    text = html.escape(Path(replay_path).read_text(), quote=True)
+    return (f'<iframe srcdoc="{text}" sandbox="allow-scripts" title="3D replay" '
+            'style="width:100%;height:680px;border:0;border-radius:8px"></iframe>')
+
+
+def results(run_id):
+    run_id = (run_id or "").strip()
+    out = RUNS / run_id
+    if not run_id.isalnum() or not out.is_dir():
+        return None, None, None, "No run with that ID.", ""
+    log = (out / "live.log").read_text() if (out / "live.log").exists() else "Waiting for the previous run to finish"
+    tail = "\n".join(log.splitlines()[-18:])
+    if not (out / "exit_code").exists():
+        return None, None, None, tail, gr.skip()
+    if (out / "exit_code").read_text() != "0":
+        return None, None, None, "Run failed:\n" + tail, ""
+    report = json.loads((out / "run_report.json").read_text())
+    tail += (f"\nCollisions: {len(report['collisions'])}. "
+             f"Simulated mission time: {report['total_mission_time_min']} min.")
+    return (str(out / "scan.ply"), str(out / "run_report.json"), str(out / "replay.html"), tail,
+            viewer(out / "replay.html"))
+
+
+def start(object_file, seed, quality):
+    if not object_file or Path(object_file).suffix.lower() != ".stl":
         raise gr.Error("Upload an object STL first.")
-
-    object_path = Path(object_file)
-
-    if not object_path.is_file():
-        raise gr.Error("The uploaded STL file could not be found.")
-
-    if object_path.suffix.lower() != ".stl":
-        raise gr.Error("Please upload an STL file.")
-
-    if not HANGAR_PATH.is_file():
-        raise gr.Error("The hangar STL is missing from the assets directory.")
-
-    run_dir = RUNS_DIR / str(uuid.uuid4())
-    output_dir = run_dir / "output"
-    output_dir.mkdir(parents=True)
-
-    ply_path = output_dir / "scan.ply"
-    report_path = output_dir / "run_report.json"
-
-    command = [
-        sys.executable,
-        str(PROJECT_DIR / "main.py"),
-        "--hangar", str(HANGAR_PATH),
-        "--object", str(object_path.resolve()),
-        "--config", str(CONFIG_PATH),
-        "--output", str(ply_path),
-        "--seed", str(int(seed)),
-        "--layout", layout,
-        "--mobile-sensor", mobile_sensor,
-    ]
-
-    try:
-        result = subprocess.run(
-            command,
-            cwd=run_dir,
-            capture_output=True,
-            text=True,
-            timeout=600,
-        )
-    except subprocess.TimeoutExpired:
-        raise gr.Error("Simulation exceeded the 10-minute time limit.")
-
-    if result.returncode != 0:
-        error = (result.stderr or result.stdout)[-5000:]
-        raise gr.Error(f"Simulation failed:\n{error}")
-
-    if not ply_path.is_file() or not report_path.is_file():
-        raise gr.Error("Simulation finished but expected output files are missing.")
-
-    log = result.stdout[-5000:]
-
-    return str(ply_path), str(report_path), log
+    prune()
+    run_id = uuid.uuid4().hex[:12]
+    out = RUNS / run_id
+    out.mkdir()
+    shutil.copy(object_file, out / "object.stl")
+    command = [sys.executable, "-u", str(ROOT / "run_mission.py"), "--object", str(out / "object.stl"),
+               "--output", str(out / "scan.ply"), "--seed", str(int(seed)), *QUALITY[quality]]
+    threading.Thread(target=worker, args=(out, command), daemon=True).start()
+    while True:
+        finished = (out / "exit_code").exists()
+        yield (run_id, *results(run_id))
+        if finished:
+            return
+        time.sleep(3)
 
 
 with gr.Blocks(title="Hangar Scan Challenge") as demo:
     gr.Markdown(
-        """
-        # Autonomous Hangar Scanning
-        Upload an object STL to simulate autonomous LiDAR scanning
-        and download the reconstructed point cloud.
-        """
-    )
-
-    object_input = gr.File(
-        label="Object STL",
-        file_types=[".stl"],
-        type="filepath",
-    )
-
+        "# Autonomous hangar scanning\n"
+        "Upload an object STL. The simulator places it in the hangar; the system then has to find it with its "
+        "sensors, scan it and return one stitched point cloud.\n\n"
+        "A full run takes tens of minutes and produces a large file. **Note the run ID**: the run continues if "
+        "you close the tab. The 3D replay of the mission appears below the files when the run finishes.")
     with gr.Row():
-        seed_input = gr.Number(
-            label="Random seed",
-            value=42,
-            precision=0,
-        )
-
-        layout_input = gr.Radio(
-            choices=["corners", "midpoints"],
-            value="corners",
-            label="Fixed sensor layout",
-        )
-
-        mobile_input = gr.Radio(
-            choices=["none", "viewpoint", "rail"],
-            value="none",
-            label="Mobile sensor strategy",
-        )
-
-    run_button = gr.Button("Run simulation", variant="primary")
-
-    ply_output = gr.File(label="Download reconstructed point cloud (PLY)")
-    report_output = gr.File(label="Download run report (JSON)")
-    log_output = gr.Textbox(label="Simulation log", lines=12)
-
-    run_button.click(
-        fn=run_simulation,
-        inputs=[
-            object_input,
-            seed_input,
-            layout_input,
-            mobile_input,
-        ],
-        outputs=[
-            ply_output,
-            report_output,
-            log_output,
-        ],
-    )
+        stl = gr.File(label="Object STL", file_types=[".stl"], type="filepath")
+        with gr.Column():
+            seed = gr.Number(label="Placement seed", value=42, precision=0)
+            quality = gr.Radio(list(QUALITY), value="Full (scoring quality)", label="Quality")
+            button = gr.Button("Run mission", variant="primary")
+    with gr.Row():
+        run_id = gr.Textbox(label="Run ID")
+        check = gr.Button("Get results for this run ID")
+    log = gr.Textbox(label="Live log", lines=19)
+    with gr.Row():
+        ply = gr.File(label="Stitched point cloud (PLY)")
+        report = gr.File(label="Run report")
+        replay = gr.File(label="3D replay (download)")
+    view = gr.HTML()
+    button.click(start, [stl, seed, quality], [run_id, ply, report, replay, log, view], concurrency_limit=None)
+    check.click(results, run_id, [ply, report, replay, log, view])
 
 
 if __name__ == "__main__":
-    demo.launch()
+    demo.queue().launch(server_name="0.0.0.0")

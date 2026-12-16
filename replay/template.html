@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hangar scan replay</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#11151b;color:#dde3ea;font:13px system-ui,sans-serif}
+#bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 12px;background:#1b222cdd}
+#time{flex:1;min-width:160px}
+#panel{position:fixed;top:8px;left:8px;background:#1b222cdd;padding:8px 10px;border-radius:6px;max-width:290px;max-height:45vh;overflow:auto;white-space:pre-line}
+button,select{background:#2b3542;color:inherit;border:1px solid #46566b;border-radius:4px;padding:3px 10px}
+</style></head><body>
+<div id="panel">Loading…</div>
+<div id="bar"><button id="play">Pause</button><input id="time" type="range" min="0" step="0.5" value="0">
+<span id="clock"></span><label>speed <select id="speed"><option>10</option><option selected>30</option><option>100</option><option>300</option></select>×</label>
+<label>view <select id="view"><option value="">overview</option></select></label>
+<label><input id="fov" type="checkbox" checked> fields of view</label><label><input id="paths" type="checkbox" checked> paths (dashed = planned)</label>
+<label><input id="cloud" type="checkbox" checked> point cloud</label><label><input id="truth" type="checkbox" checked> object</label></div>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+const D = /*DATA*/null;
+const floats = s => new Float32Array(Uint8Array.from(atob(s), c => c.charCodeAt(0)).buffer);
+const geom = s => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(floats(s), 3)); g.computeVertexNormals(); return g; };
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight); document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x11151b);
+THREE.Object3D.DEFAULT_UP.set(0,0,1);
+const camera = new THREE.PerspectiveCamera(50, innerWidth/innerHeight, 0.1, 600); camera.position.set(-70,-75,55);
+const controls = new OrbitControls(camera, renderer.domElement); controls.target.set(0,0,6); controls.update();
+scene.add(new THREE.HemisphereLight(0xffffff, 0x334455, 2.2));
+const sun = new THREE.DirectionalLight(0xffffff, 1.4); sun.position.set(20,-30,60); scene.add(sun);
+const mat = (color, extra={}) => new THREE.MeshStandardMaterial({color, roughness:.7, side:THREE.DoubleSide, ...extra});
+const mesh = (g, m) => new THREE.Mesh(g, m);
+const hangarGeom = geom(D.hangar);
+scene.add(mesh(hangarGeom, mat(0x6b7a8c, {transparent:true, opacity:.07, depthWrite:false})));
+scene.add(new THREE.LineSegments(new THREE.EdgesGeometry(hangarGeom, 30), new THREE.LineBasicMaterial({color:0x4a5a6e, transparent:true, opacity:.5})));
+const floor = new THREE.GridHelper(80, 40, 0x354254, 0x263140); floor.rotation.x = Math.PI/2; scene.add(floor);
+const truth = mesh(geom(D.object), mat(0xaab4c0, {transparent:true, opacity:.55})); scene.add(truth);
+const UP = new THREE.Vector3(0,0,1);
+const part = (name, color, extra) => mesh(geoms[name] ??= geom(D.models[name]), mat(color, extra));
+const geoms = {};
+const at = (obj, x, y, z, parent) => { obj.position.set(x,y,z); (parent||scene).add(obj); return obj; };
+// fiducials: 0.3 m checkerboard targets facing into the hangar
+const cv = document.createElement('canvas'); cv.width = cv.height = 64; const cx = cv.getContext('2d');
+cx.fillStyle='#fff'; cx.fillRect(0,0,64,64); cx.fillStyle='#000'; cx.fillRect(0,0,32,32); cx.fillRect(32,32,32,32);
+const tex = new THREE.CanvasTexture(cv);
+{ const t = floats(D.targets), n = t.length/3;
+  const boards = new THREE.InstancedMesh(new THREE.PlaneGeometry(.3,.3), new THREE.MeshBasicMaterial({map:tex, side:THREE.DoubleSide}), n);
+  const m = new THREE.Object3D();
+  for(let i=0;i<n;i++){ const x=t[3*i], y=t[3*i+1]; m.position.set(x,y,t[3*i+2]);
+    const face = D.half[0]-Math.abs(x) < D.half[1]-Math.abs(y) ? new THREE.Vector3(-Math.sign(x),0,0) : new THREE.Vector3(0,-Math.sign(y),0);
+    m.up.copy(UP); m.lookAt(m.position.clone().add(face)); m.updateMatrix(); boards.setMatrixAt(i, m.matrix); }
+  scene.add(boards); }
+const pathGroup = new THREE.Group(), planGroup = new THREE.Group(); scene.add(pathGroup, planGroup);
+const lineMat = (color, opacity) => new THREE.LineBasicMaterial({color, transparent:true, opacity});
+// wireframe of a spinning lidar's vertical field of view, +X forward, with the hidden rear sector left open
+function spinFov(vfov, range, color, blind=0){
+  const pts=[], h=THREE.MathUtils.degToRad(vfov/2), lim=Math.PI-THREE.MathUtils.degToRad(blind);
+  const P=(a,e)=>new THREE.Vector3(range*Math.cos(e)*Math.cos(a), range*Math.cos(e)*Math.sin(a), range*Math.sin(e));
+  for(const e of [-h,h]) for(let i=0;i<48;i++) pts.push(P(-lim+i/48*2*lim,e), P(-lim+(i+1)/48*2*lim,e));
+  for(let i=0;i<=12;i++){const a=-lim+i/12*2*lim; pts.push(new THREE.Vector3(), P(a,h), new THREE.Vector3(), P(a,-h));}
+  return new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), lineMat(color,.18));
+}
+// the laser scanner's 300 degree vertical fan, which sweeps round during a scan
+function laserFan(range){
+  const pts=[];
+  for(let i=0;i<=30;i++){const a=THREE.MathUtils.degToRad(-60+300*i/30); pts.push(new THREE.Vector3(), new THREE.Vector3(range*Math.cos(a),0,range*Math.sin(a)));}
+  return new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), lineMat(0xff5544,.55));
+}
+// FARO Focus: fixed foot, head that turns, mirror that spins. `flip` hangs it upside down.
+function scanner(parent, flip){
+  const root = new THREE.Group(); parent.add(root); if(flip) root.rotation.x = Math.PI;
+  root.add(part('faro_focus_foot', 0x30353c));
+  const head = new THREE.Group(); root.add(head);
+  head.add(part('faro_focus_head', 0xd9dde2), part('faro_focus_glass', 0x15202c, {roughness:.2}));
+  const mirror = part('faro_focus_mirror', 0x9fc4e8, {metalness:.7, roughness:.15}); head.add(mirror);
+  return {root, head, mirror};
+}
+const R = D.rover;
+function roverModel(){
+  const g = new THREE.Group(), wheels = [], off = R.chassis_offset_m, base = R.column_base_z_m, lm = R.lidar_mount_m;
+  at(part('husky_a300_chassis', 0xe8b21f), off,0,.165, g);
+  for(const x of [-.256,.256]) for(const [y,side] of [[.281,'husky_a300_wheel_left'],[-.281,'husky_a300_wheel_right']])
+    wheels.push(at(part(side, 0x23262b), x+off,y,.165, g));
+  // Ewellix lift: plate and base bolted down, two prismatic stages above
+  at(part('ewellix_lift_plate', 0x8c99a8), 0,0,base, g);
+  at(part('ewellix_lift_base', 0xb8c0ca), 0,0,base+.03, g);
+  const lower = at(part('ewellix_lift_lower', 0x9aa4b0), 0,0,base+.03, g);
+  const upper = at(part('ewellix_lift_upper', 0xcfd5dd), 0,0,base+.03, g);
+  const adapter = at(part('brackets_lift_adapter', 0x59626e), 0,0,base+.5, g);
+  const faro = scanner(g, false);
+  at(part('brackets_lidar_post', 0x59626e), lm[0],0,lm[2]-.059, g);
+  const os1 = at(part('ouster_os1_os1', 0x3a4450), lm[0],0,lm[2]-.036, g);
+  const nav = spinFov(45, 2.5, 0x55aaff, R.lidar_blind_rear_deg); at(nav, ...lm, g);
+  return {root:g, wheels, faro, nav, lower, upper, adapter};
+}
+// overhead mounts: I-beam clamp on the roof, stock extension column, custom scanner plate
+const steel = 0x8c99a8;
+for(const [x,y,z,roof] of D.mounts){
+  const foot = z + D.plate_top - .012, top = roof - D.clamp_height;
+  at(part('overhead_mount_plate', 0x59626e), x,y,foot);
+  at(part('overhead_mount_column', 0xb8c0ca), x,y,z + D.plate_top).scale.z = top - (z + D.plate_top) + .03;
+  at(part('overhead_mount_clamp', 0x30353c), x,y,top);
+}
+function headModel(){
+  const g = new THREE.Group(); return {root:g, faro:scanner(g, true), wheels:[]};
+}
+const actors = D.agents.map(a => {
+  const m = a.kind==='rover' ? roverModel() : headModel(); scene.add(m.root);
+  const fan = laserFan(9); fan.visible=false; scene.add(fan);
+  const color = a.kind==='rover' ? 0x66dd88 : 0xffb347;
+  // path travelled so far (only the rovers move)
+  const pts = a.track.map(k=>new THREE.Vector3(k[1],k[2], a.kind==='rover'? .05 : k[3]));
+  const path = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lineMat(color,.75)); path.frustumCulled=false; pathGroup.add(path);
+  // planned path, drawn dashed before the robot moves
+  const plans = D.plans.filter(p=>p.agent===a.name).map(p=>{ const line = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(p.p.map(q=>new THREE.Vector3(...q))),
+      new THREE.LineDashedMaterial({color:0xffffff, dashSize:.5, gapSize:.35, transparent:true, opacity:.8}));
+    line.computeLineDistances(); line.visible=false; planGroup.add(line); return {t:p.t, line}; });
+  let dist=0; const odo=a.track.map((k,i)=>{ if(i) dist+=Math.hypot(k[1]-a.track[i-1][1], k[2]-a.track[i-1][2]); return dist; });
+  return {...a, ...m, fan, odo, path, plans};
+});
+for(const a of actors) document.getElementById('view').add(new Option('follow '+a.name, a.name));
+let followed=null;
+document.getElementById('view').onchange=e=>{ followed=actors.find(a=>a.name===e.target.value)||null;
+  if(!followed){ camera.position.set(-70,-75,55); controls.target.set(0,0,6); } else snap=true; };
+let snap=false;
+const marks = D.collisions.map(c=>{const s=mesh(new THREE.SphereGeometry(.6,16,12), mat(0xff2222,{emissive:0x880000})); s.position.set(...c.position_m); scene.add(s); return [c,s];});
+// final point cloud, revealed near each station once its scan has finished
+const cloud = floats(D.cloud), reveal = new Float32Array(cloud.length/3).fill(D.duration);
+for(let i=0;i<reveal.length;i++){ let best=1e9; for(const s of D.stations){ const dx=cloud[3*i]-s.p[0], dy=cloud[3*i+1]-s.p[1], dz=cloud[3*i+2]-s.p[2], d=dx*dx+dy*dy+dz*dz; if(d<best){best=d; reveal[i]=s.start+s.scan;} } }
+const order=[...reveal.keys()].sort((a,b)=>reveal[a]-reveal[b]), sorted=new Float32Array(cloud.length), times=order.map(i=>reveal[i]);
+order.forEach((i,n)=>sorted.set(cloud.subarray(3*i,3*i+3), 3*n));
+const cg=new THREE.BufferGeometry(); cg.setAttribute('position', new THREE.BufferAttribute(sorted,3));
+const points=new THREE.Points(cg, new THREE.PointsMaterial({color:0x35e0ff, size:.09})); scene.add(points);
+const slider=document.getElementById('time'), panel=document.getElementById('panel'), $=id=>document.getElementById(id);
+slider.max=D.duration; let now=0, playing=true, last=performance.now();
+$('play').onclick=()=>{playing=!playing; $('play').textContent=playing?'Pause':'Play';};
+slider.oninput=()=>{now=+slider.value;};
+const clock=s=>`${String(Math.floor(s/60)).padStart(2,'0')}:${String(Math.floor(s%60)).padStart(2,'0')}`;
+function after(list, t, key){ let lo=0, hi=list.length; while(lo<hi){const m=(lo+hi)>>1; key(list[m])<=t?lo=m+1:hi=m;} return lo; }
+function pose(a,t){
+  const k=a.track, i=after(k,t,q=>q[0]); if(i===0) return [...k[0].slice(1), a.odo[0]];
+  const p=k[i-1], q=k[i]||p, f=q===p?0:(t-p[0])/(q[0]-p[0]);
+  const dy=Math.atan2(Math.sin(q[4]-p[4]), Math.cos(q[4]-p[4]));
+  return [p[1]+(q[1]-p[1])*f, p[2]+(q[2]-p[2])*f, p[3]+(q[3]-p[3])*f, p[4]+dy*f, a.odo[i-1]+((a.odo[i]??a.odo[i-1])-a.odo[i-1])*f];
+}
+function frame(stamp){
+  const dt=Math.min((stamp-last)/1000,.1); last=stamp;
+  if(playing){ now+=dt*+$('speed').value; if(now>D.duration) now=0; slider.value=now; }
+  const scanning={}; let done=0;
+  for(const s of D.stations){ if(now>=s.start+s.scan) done++; else if(now>=s.start) scanning[s.agent]=s; }
+  for(const a of actors){
+    const [x,y,z,yaw,dist]=pose(a,now), s=scanning[a.name];
+    const spin = s ? (now-s.start)/s.scan*Math.PI : 0;
+    if(a.kind==='rover'){
+      a.root.position.set(x,y,0); a.root.rotation.z=yaw; a.wheels.forEach(w=>w.rotation.y=dist/.165);
+      const q=Math.min(Math.max((z-R.scanner_low_m)/2,0),.3), b=R.column_base_z_m+.03;
+      a.lower.position.z=b+q; a.upper.position.z=b+2*q; a.adapter.position.z=R.column_base_z_m+.5+2*q;
+      a.faro.root.position.set(0,0,z);
+      const moving = dist - pose(a, now-1)[4] > .01;
+      a.nav.visible = $('fov').checked && (moving || now<1);
+    } else a.faro.root.position.set(x,y,z);
+    a.faro.head.rotation.z = spin; a.faro.mirror.rotation.y = s ? now*40 : 0;
+    a.fan.visible=!!s && $('fov').checked;
+    if(s){ a.fan.position.set(x,y,z); a.fan.rotation.set(a.kind==='fixed'?Math.PI:0, 0, yaw+spin*(a.kind==='fixed'?-1:1), 'ZYX'); }
+    a.path.geometry.setDrawRange(0, after(a.track, now, q=>q[0]));
+    // the latest plan stays on screen while the robot is still following it
+    const i = after(a.plans, now+1.5, p=>p.t)-1;
+    const busy = pose(a, now+2).some((v,j)=>j<3 && Math.abs(v-[x,y,z][j])>.02);
+    a.plans.forEach((p,j)=>p.line.visible = j===i && busy);
+  }
+  if(followed){ const [x,y,z]=pose(followed,now); const goal=new THREE.Vector3(x,y,followed.kind==='rover'?.8:z);
+    if(snap){ camera.position.copy(goal).add(new THREE.Vector3(-3,-3.4,1.8)); snap=false; } else camera.position.add(goal.clone().sub(controls.target));
+    controls.target.copy(goal); controls.update(); }
+  let lo=0, hi=times.length; while(lo<hi){const m=(lo+hi)>>1; times[m]<=now?lo=m+1:hi=m;} cg.setDrawRange(0,lo);
+  pathGroup.visible=planGroup.visible=$('paths').checked; points.visible=$('cloud').checked; truth.visible=$('truth').checked;
+  marks.forEach(([c,m])=>m.visible=now>=c.time_s);
+  const hits=D.collisions.filter(c=>c.time_s<=now);
+  panel.textContent=`Mission time ${clock(now)} of ${clock(D.duration)}\nStations scanned ${done} of ${D.stations.length}\nCollisions so far: ${hits.length}`
+    + hits.slice(-4).map(c=>`\n  ${c.robot} ${c.part} hit ${c.with} at ${clock(c.time_s)}`).join('')
+    + Object.values(scanning).map(s=>`\n${s.agent} scanning (target fit ${s.fit} mm)`).join('');
+  $('clock').textContent=clock(now);
+  renderer.render(scene,camera); requestAnimationFrame(frame);
+}
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth,innerHeight);});
+requestAnimationFrame(frame);
+</script></body></html>
