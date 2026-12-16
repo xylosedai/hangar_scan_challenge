@@ -6,6 +6,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#11151b;color:#dde3ea;
 #bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 12px;background:#1b222cdd}
 #time{flex:1;min-width:160px}
 #panel{position:fixed;top:8px;left:8px;background:#1b222cdd;padding:8px 10px;border-radius:6px;max-width:290px;max-height:45vh;overflow:auto;white-space:pre-line}
+#legend{position:fixed;top:8px;right:8px;background:#1b222cdd;padding:8px 10px;border-radius:6px;max-width:260px;font-size:12px}
 button,select{background:#2b3542;color:inherit;border:1px solid #46566b;border-radius:4px;padding:3px 10px}
 </style></head><body>
 <div id="panel">Loading…</div>
@@ -13,7 +14,12 @@ button,select{background:#2b3542;color:inherit;border:1px solid #46566b;border-r
 <span id="clock"></span><label>speed <select id="speed"><option>10</option><option selected>30</option><option>100</option><option>300</option></select>×</label>
 <label>view <select id="view"><option value="">overview</option></select></label>
 <label><input id="fov" type="checkbox" checked> fields of view</label><label><input id="paths" type="checkbox" checked> paths (dashed = planned)</label>
-<label><input id="cloud" type="checkbox" checked> point cloud</label><label><input id="truth" type="checkbox" checked> object</label></div>
+<label><input id="cloud" type="checkbox" checked> point cloud</label><label><input id="truth" type="checkbox" checked> object</label><label><input id="names" type="checkbox" checked> names</label></div>
+<div id="legend"><b>Products shown</b><br>
+4 rovers: Clearpath Husky A300 · Ewellix LIFTKIT-UR-600 lift · FARO Focus Premium scanner · Ouster OS1-32 lidar<br>
+8 roof scanners: FARO Focus Premium · Chief CMS0810 column · Chief CMA360 beam clamp<br>
+Custom parts: scanner plate, lift adapter, lidar post<br>
+<small>Choose “follow” under view to see each part named.</small></div>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 <script type="module">
 import * as THREE from 'three';
@@ -67,46 +73,55 @@ function laserFan(range){
   for(let i=0;i<=30;i++){const a=THREE.MathUtils.degToRad(-60+300*i/30); pts.push(new THREE.Vector3(), new THREE.Vector3(range*Math.cos(a),0,range*Math.sin(a)));}
   return new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), lineMat(0xff5544,.55));
 }
-// FARO Focus: fixed foot, head that turns, mirror that spins. `flip` hangs it upside down.
-function scanner(parent, flip){
-  const root = new THREE.Group(); parent.add(root); if(flip) root.rotation.x = Math.PI;
-  root.add(part('faro_focus_foot', 0x30353c));
-  const head = new THREE.Group(); root.add(head);
-  head.add(part('faro_focus_head', 0xd9dde2), part('faro_focus_glass', 0x15202c, {roughness:.2}));
-  const mirror = part('faro_focus_mirror', 0x9fc4e8, {metalness:.7, roughness:.15}); head.add(mirror);
-  return {root, head, mirror};
+// Robots are built from the URDF files in assets/urdf: one group per link, moved through its joints.
+function buildRobot(urdf){
+  const links = {}, joints = {};
+  for(const [name, visuals] of Object.entries(urdf.links)){
+    const g = links[name] = new THREE.Group();
+    for(const v of visuals){
+      const extra = name.endsWith('mirror') ? {metalness:.7, roughness:.15} : {};
+      const m = part(v.model, new THREE.Color().setRGB(...v.rgb, THREE.SRGBColorSpace), extra); m.scale.set(...v.scale); g.add(m);
+    }
+  }
+  for(const j of urdf.joints){
+    const origin = new THREE.Group(); origin.position.set(...j.xyz); origin.rotation.set(...j.rpy, 'ZYX');
+    origin.add(links[j.child]); links[j.parent].add(origin);
+    joints[j.name] = {...j, origin, child: links[j.child], axis: new THREE.Vector3(...j.axis)};
+  }
+  const set = (name, q) => { for(const j of Object.values(joints)) if(j.name===name || j.mimic===name){
+    if(j.type==='prismatic') j.child.position.copy(j.axis).multiplyScalar(q); else j.child.quaternion.setFromAxisAngle(j.axis, q); } };
+  return {root: links.base_link, links, joints, set};
 }
+// text that stays the same size on screen
+function label(text){
+  const c = document.createElement('canvas'), x = c.getContext('2d'), font = '26px system-ui,sans-serif';
+  x.font = font; c.width = Math.ceil(x.measureText(text).width) + 16; c.height = 38;
+  x.font = font; x.fillStyle = 'rgba(17,21,27,.82)'; x.fillRect(0,0,c.width,c.height); x.fillStyle = '#fff'; x.textBaseline = 'middle'; x.fillText(text, 8, 20);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c), depthTest:false, sizeAttenuation:false}));
+  s.scale.set(c.width/c.height*.026, .026, 1); s.renderOrder = 10; return s;
+}
+const PRODUCTS = {husky_a300_chassis:'Clearpath Husky A300', ewellix_liftkit_base:'Ewellix LIFTKIT-UR-600 lift', faro_focus_premium_head:'FARO Focus Premium', ouster_os1_32:'Ouster OS1-32', chief_cms0810_column:'Chief CMS0810 column', chief_cma360_clamp:'Chief CMA360 clamp', custom_scanner_plate:'custom scanner plate'};
 const R = D.rover;
 function roverModel(){
-  const g = new THREE.Group(), wheels = [], off = R.chassis_offset_m, base = R.column_base_z_m, lm = R.lidar_mount_m;
-  at(part('husky_a300_chassis', 0xe8b21f), off,0,.165, g);
-  for(const x of [-.256,.256]) for(const [y,side] of [[.281,'husky_a300_wheel_left'],[-.281,'husky_a300_wheel_right']])
-    wheels.push(at(part(side, 0x23262b), x+off,y,.165, g));
-  // Ewellix lift: plate and base bolted down, two prismatic stages above
-  at(part('ewellix_lift_plate', 0x8c99a8), 0,0,base, g);
-  at(part('ewellix_lift_base', 0xb8c0ca), 0,0,base+.03, g);
-  const lower = at(part('ewellix_lift_lower', 0x9aa4b0), 0,0,base+.03, g);
-  const upper = at(part('ewellix_lift_upper', 0xcfd5dd), 0,0,base+.03, g);
-  const adapter = at(part('brackets_lift_adapter', 0x59626e), 0,0,base+.5, g);
-  const faro = scanner(g, false);
-  at(part('brackets_lidar_post', 0x59626e), lm[0],0,lm[2]-.059, g);
-  const os1 = at(part('ouster_os1_os1', 0x3a4450), lm[0],0,lm[2]-.036, g);
-  const nav = spinFov(45, 2.5, 0x55aaff, R.lidar_blind_rear_deg); at(nav, ...lm, g);
-  return {root:g, wheels, faro, nav, lower, upper, adapter};
+  const m = buildRobot(D.urdf.rover);
+  const nav = spinFov(45, 2.5, 0x55aaff, R.lidar_blind_rear_deg); at(nav, ...R.lidar_mount_m, m.root);
+  return {...m, nav, title:'Husky A300 · FARO · OS1'};
 }
-// overhead mounts: I-beam clamp on the roof, stock extension column, custom scanner plate
-const steel = 0x8c99a8;
-for(const [x,y,z,roof] of D.mounts){
-  const foot = z + D.plate_top - .012, top = roof - D.clamp_height;
-  at(part('overhead_mount_plate', 0x59626e), x,y,foot);
-  at(part('overhead_mount_column', 0xb8c0ca), x,y,z + D.plate_top).scale.z = top - (z + D.plate_top) + .03;
-  at(part('overhead_mount_clamp', 0x30353c), x,y,top);
-}
-function headModel(){
-  const g = new THREE.Group(); return {root:g, faro:scanner(g, true), wheels:[]};
+function headModel(name){
+  const m = buildRobot(D.urdf.fixed), z = D.agents.find(a=>a.name===name).track[0][3];
+  const length = D.roof[name] - D.clamp_height - (z + D.plate_top);
+  const column = m.links.chief_cms0810_column;
+  column.scale.z = (length + .03) / D.urdf.fixed.links.chief_cms0810_column[0].scale[2];
+  m.joints.clamp_mount.origin.position.z = D.plate_top + length;
+  return {...m, title:'FARO Focus'};
 }
 const actors = D.agents.map(a => {
-  const m = a.kind==='rover' ? roverModel() : headModel(); scene.add(m.root);
+  const m = a.kind==='rover' ? roverModel() : headModel(a.name); scene.add(m.root);
+  // one name above each robot; part names appear when the view follows it
+  const tag = label(`${a.name}: ${m.title}`); at(tag, 0, 0, a.kind==='rover' ? 2.1 : -.7, m.root);
+  if(a.kind==='rover') tag.center.set(.5, -1.15*(+a.name.slice(5)-1));
+  const partTags = [];
+  for(const [link, text] of Object.entries(PRODUCTS)) if(m.links[link]){ const s = label(text); s.position.set(0, 0, link==='faro_focus_premium_head' ? .14 : link==='chief_cms0810_column' ? .5 : 0); s.center.set(-.15, link==='husky_a300_chassis' ? 2.2 : .5); m.links[link].add(s); partTags.push(s); }
   const fan = laserFan(9); fan.visible=false; scene.add(fan);
   const color = a.kind==='rover' ? 0x66dd88 : 0xffb347;
   // path travelled so far (only the rovers move)
@@ -118,7 +133,7 @@ const actors = D.agents.map(a => {
       new THREE.LineDashedMaterial({color:0xffffff, dashSize:.5, gapSize:.35, transparent:true, opacity:.8}));
     line.computeLineDistances(); line.visible=false; planGroup.add(line); return {t:p.t, line}; });
   let dist=0; const odo=a.track.map((k,i)=>{ if(i) dist+=Math.hypot(k[1]-a.track[i-1][1], k[2]-a.track[i-1][2]); return dist; });
-  return {...a, ...m, fan, odo, path, plans};
+  return {...a, ...m, tag, partTags, fan, odo, path, plans};
 });
 for(const a of actors) document.getElementById('view').add(new Option('follow '+a.name, a.name));
 let followed=null;
@@ -154,14 +169,15 @@ function frame(stamp){
     const [x,y,z,yaw,dist]=pose(a,now), s=scanning[a.name];
     const spin = s ? (now-s.start)/s.scan*Math.PI : 0;
     if(a.kind==='rover'){
-      a.root.position.set(x,y,0); a.root.rotation.z=yaw; a.wheels.forEach(w=>w.rotation.y=dist/.165);
-      const q=Math.min(Math.max((z-R.scanner_low_m)/2,0),.3), b=R.column_base_z_m+.03;
-      a.lower.position.z=b+q; a.upper.position.z=b+2*q; a.adapter.position.z=R.column_base_z_m+.5+2*q;
-      a.faro.root.position.set(0,0,z);
+      a.root.position.set(x,y,0); a.root.rotation.z=yaw;
+      for(const w of ['front_left_wheel','front_right_wheel','rear_left_wheel','rear_right_wheel']) a.set(w, dist/.165);
+      a.set('lift_stage_1', Math.min(Math.max((z-R.scanner_low_m)/2,0),.3));
       const moving = dist - pose(a, now-1)[4] > .01;
       a.nav.visible = $('fov').checked && (moving || now<1);
-    } else a.faro.root.position.set(x,y,z);
-    a.faro.head.rotation.z = spin; a.faro.mirror.rotation.y = s ? now*40 : 0;
+    } else a.root.position.set(x,y,z);
+    a.set('faro_head', spin); a.set('faro_mirror', s ? now*40 : 0);
+    const near = followed===a;
+    a.tag.visible = $('names').checked && !near; a.partTags.forEach(p=>p.visible = $('names').checked && near);
     a.fan.visible=!!s && $('fov').checked;
     if(s){ a.fan.position.set(x,y,z); a.fan.rotation.set(a.kind==='fixed'?Math.PI:0, 0, yaw+spin*(a.kind==='fixed'?-1:1), 'ZYX'); }
     a.path.geometry.setDrawRange(0, after(a.track, now, q=>q[0]));

@@ -119,3 +119,26 @@ def test_rover_energy_matches_published_runtimes_and_adds_loads():
     assert np.isclose(rover_energy_wh(bare, hours, drive, 0), rover["battery_wh"])
     assert np.isclose(rover_energy_wh(bare, rover["standby_runtime_h"] * 3600, 0, 0), rover["battery_wh"])
     assert rover_energy_wh(rover, 3600, 600, 60) > rover_energy_wh(bare, 3600, 600, 60)
+
+
+def test_urdf_files_match_the_configured_robot():
+    from replay.build import MODELS, URDF, read_urdf
+    rover, cfg = read_urdf(URDF / "husky_a300_scan_rover.urdf"), CONFIG["rover"]
+    parents = {j["child"]: j for j in rover["joints"]}
+
+    def height(link, lift):
+        z = 0.0
+        while link in parents:
+            joint = parents[link]
+            z += joint["xyz"][2] + (lift if joint["type"] == "prismatic" else 0.0)
+            link = joint["parent"]
+        return z
+
+    stage = (cfg["scanner_height_m"] - cfg["scanner_low_m"]) / 2
+    assert np.isclose(height("faro_focus_premium_head", 0.0), cfg["scanner_low_m"])
+    assert np.isclose(height("faro_focus_premium_head", stage), cfg["scanner_height_m"])
+    for urdf in (rover, read_urdf(URDF / "faro_focus_roof_scanner.urdf")):
+        for visuals in urdf["links"].values():
+            for visual in visuals:
+                folder = next(d.name for d in MODELS.iterdir() if visual["model"].startswith(d.name + "_"))
+                assert (MODELS / folder / (visual["model"][len(folder) + 1:] + ".stl")).is_file()

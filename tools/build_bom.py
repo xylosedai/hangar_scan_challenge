@@ -269,6 +269,7 @@ p("Simulation only. Not modelled: scanners or lidars blocked by other robots or 
   "main open risks are the roof steel at the mounting points, column stiffness, and FARO's confirmation of remote "
   "power and triggering (FARO has discontinued its older scanner SDK).")
 h("Models in the 3D replay")
+p("The replay builds each robot from a URDF file (assets/urdf) with its links and joints, and names each product on screen.")
 p("Husky A300, Ouster OS1 and Ewellix lift links are the manufacturers' or Clearpath's published meshes (BSD-3-Clause). "
   "No public CAD model was found for the FARO Focus: it is modelled from its datasheet dimensions with a fixed foot, a "
   "turning head and a spinning mirror. The column is drawn from its published pipe size, the clamp approximately (no "

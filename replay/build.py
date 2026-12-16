@@ -2,6 +2,7 @@
 
 import base64
 import json
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
@@ -10,6 +11,31 @@ import trimesh
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = ROOT / "assets/models"
+URDF = ROOT / "assets/urdf"
+
+
+def read_urdf(path):
+    """Links, meshes and joints of a URDF, in the form the replay page draws them."""
+    robot = ET.parse(path).getroot()
+    numbers = lambda element, key, default: [float(v) for v in element.get(key, default).split()] \
+        if element is not None else [float(v) for v in default.split()]
+    links = {}
+    for link in robot.findall("link"):
+        visuals = []
+        for visual in link.findall("visual"):
+            mesh = visual.find("geometry/mesh")
+            file = (path.parent / mesh.get("filename")).resolve()
+            colour = numbers(visual.find("material/color"), "rgba", "0.5 0.5 0.5 1")
+            visuals.append({"model": str(file.relative_to(MODELS))[:-4].replace("/", "_"),
+                            "rgb": colour[:3], "scale": numbers(mesh, "scale", "1 1 1")})
+        links[link.get("name")] = visuals
+    joints = [{"name": j.get("name"), "type": j.get("type"), "parent": j.find("parent").get("link"),
+               "child": j.find("child").get("link"),
+               "xyz": numbers(j.find("origin"), "xyz", "0 0 0"), "rpy": numbers(j.find("origin"), "rpy", "0 0 0"),
+               "axis": numbers(j.find("axis"), "xyz", "1 0 0"),
+               "mimic": None if j.find("mimic") is None else j.find("mimic").get("joint")}
+              for j in robot.findall("joint")]
+    return {"links": links, "joints": joints}
 
 
 def b64(array):
@@ -47,9 +73,9 @@ def build_replay(path, mission, agents, cloud):
         "targets": b64(mission.world.targets_true),
         "half": np.round(half, 2).tolist(),
         "discovery": mission.discovery_time,
-        # one roof mount per overhead scanner: [x, y, scanner z, roof z]
-        "mounts": [[*np.round(robots[name].commanded, 3).tolist(), round(roof, 3)]
-                   for name, roof in mission.roof.items()],
+        "urdf": {"rover": read_urdf(URDF / "husky_a300_scan_rover.urdf"),
+                 "fixed": read_urdf(URDF / "faro_focus_roof_scanner.urdf")},
+        "roof": {name: round(roof, 3) for name, roof in mission.roof.items()},
         "plate_top": cfg["overhead_mount"]["plate_top_above_centre_m"],
         "clamp_height": cfg["overhead_mount"]["clamp_height_m"],
         "rover": {k: cfg["rover"][k] for k in ("chassis_offset_m", "column_base_z_m", "lidar_mount_m",
