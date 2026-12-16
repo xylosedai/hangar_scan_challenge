@@ -1,3 +1,9 @@
+---
+title: Hangar Scan Challenge
+sdk: docker
+app_port: 7860
+---
+
 # Hangar Scan Challenge
 
 An autonomous system, in simulation, that finds an unknown object in the hangar, scans it and writes one
