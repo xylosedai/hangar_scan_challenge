@@ -1,8 +1,15 @@
-"""Web interface: upload an object STL, run the mission, download the results."""
+"""Web interface: upload an object STL, run the mission, download the results.
+
+Runs continue in the background if the browser tab is closed; come back with the
+run ID to download the results.
+"""
 
 import json
+import shutil
 import subprocess
 import sys
+import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -10,55 +17,88 @@ import gradio as gr
 
 ROOT = Path(__file__).resolve().parent
 RUNS = ROOT / "app_runs"
+RUNS.mkdir(exist_ok=True)
+KEEP_RUNS = 6
+ONE_AT_A_TIME = threading.Lock()
 QUALITY = {
     "Full (scoring quality)": ["--voxel", "0.004", "--max-stations", "80"],
     "Quick preview": ["--voxel", "0.010", "--max-stations", "24"],
 }
 
 
-def run(object_file, seed, quality):
+def worker(out, command):
+    with open(out / "live.log", "a") as log, ONE_AT_A_TIME:
+        log.write("Starting mission\n")
+        log.flush()
+        code = subprocess.call(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+    (out / "exit_code").write_text(str(code))
+
+
+def prune():
+    finished = sorted((d for d in RUNS.iterdir() if (d / "exit_code").exists()), key=lambda d: d.stat().st_mtime)
+    for old in finished[:-KEEP_RUNS]:
+        shutil.rmtree(old, ignore_errors=True)
+
+
+def results(run_id):
+    run_id = (run_id or "").strip()
+    out = RUNS / run_id
+    if not run_id.isalnum() or not out.is_dir():
+        return None, None, None, "No run with that ID."
+    log = (out / "live.log").read_text() if (out / "live.log").exists() else "Waiting for the previous run to finish"
+    tail = "\n".join(log.splitlines()[-18:])
+    if not (out / "exit_code").exists():
+        return None, None, None, tail
+    if (out / "exit_code").read_text() != "0":
+        return None, None, None, "Run failed:\n" + tail
+    report = json.loads((out / "run_report.json").read_text())
+    tail += (f"\nCollisions: {len(report['collisions'])}. "
+             f"Simulated mission time: {report['total_mission_time_min']} min.")
+    return str(out / "scan.ply"), str(out / "run_report.json"), str(out / "replay.html"), tail
+
+
+def start(object_file, seed, quality):
     if not object_file or Path(object_file).suffix.lower() != ".stl":
         raise gr.Error("Upload an object STL first.")
-    out = RUNS / uuid.uuid4().hex
-    out.mkdir(parents=True)
-    command = [sys.executable, "-u", str(ROOT / "run_mission.py"), "--object", str(Path(object_file).resolve()),
+    prune()
+    run_id = uuid.uuid4().hex[:12]
+    out = RUNS / run_id
+    out.mkdir()
+    shutil.copy(object_file, out / "object.stl")
+    command = [sys.executable, "-u", str(ROOT / "run_mission.py"), "--object", str(out / "object.stl"),
                "--output", str(out / "scan.ply"), "--seed", str(int(seed)), *QUALITY[quality]]
-    lines = []
-    process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    try:
-        for line in process.stdout:
-            lines.append(line.rstrip())
-            yield None, None, None, "\n".join(lines[-18:])
-        process.wait()
-    finally:
-        if process.poll() is None:
-            process.kill()
-    if process.returncode != 0:
-        raise gr.Error("Run failed:\n" + "\n".join(lines[-8:]))
-    report = json.loads((out / "run_report.json").read_text())
-    lines.append(f"Collisions: {len(report['collisions'])}. Simulated mission time: {report['total_mission_time_min']} min.")
-    yield str(out / "scan.ply"), str(out / "run_report.json"), str(out / "replay.html"), "\n".join(lines[-18:])
+    threading.Thread(target=worker, args=(out, command), daemon=True).start()
+    while True:
+        finished = (out / "exit_code").exists()
+        yield (run_id, *results(run_id))
+        if finished:
+            return
+        time.sleep(3)
 
 
 with gr.Blocks(title="Hangar Scan Challenge") as demo:
     gr.Markdown(
         "# Autonomous hangar scanning\n"
-        "Upload an object STL. The simulator places it in the hangar, and the system has to find it "
-        "with its sensors, scan it and return one stitched point cloud.\n\n"
-        "A full run takes a long time (tens of minutes) and produces a large file. "
-        "Keep this tab open. Download `replay.html` and open it in a browser to watch the mission in 3D.")
+        "Upload an object STL. The simulator places it in the hangar; the system then has to find it with its "
+        "sensors, scan it and return one stitched point cloud.\n\n"
+        "A full run takes tens of minutes and produces a large file. **Note the run ID**: the run continues if "
+        "you close the tab. Open the downloaded `replay.html` in a browser to watch the mission in 3D.")
     with gr.Row():
         stl = gr.File(label="Object STL", file_types=[".stl"], type="filepath")
         with gr.Column():
             seed = gr.Number(label="Placement seed", value=42, precision=0)
             quality = gr.Radio(list(QUALITY), value="Full (scoring quality)", label="Quality")
             button = gr.Button("Run mission", variant="primary")
-    log = gr.Textbox(label="Live log", lines=18)
+    with gr.Row():
+        run_id = gr.Textbox(label="Run ID")
+        check = gr.Button("Get results for this run ID")
+    log = gr.Textbox(label="Live log", lines=19)
     with gr.Row():
         ply = gr.File(label="Stitched point cloud (PLY)")
         report = gr.File(label="Run report")
         replay = gr.File(label="3D replay")
-    button.click(run, [stl, seed, quality], [ply, report, replay, log], concurrency_limit=1)
+    button.click(start, [stl, seed, quality], [run_id, ply, report, replay, log], concurrency_limit=None)
+    check.click(results, run_id, [ply, report, replay, log])
 
 
 if __name__ == "__main__":

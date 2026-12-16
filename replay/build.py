@@ -49,7 +49,6 @@ def build_replay(path, mission, agents, cloud):
         "fixed_vfov": cfg["fixed_lidar"]["vertical_fov_deg"],
         "bridge_z": cfg["crane"]["bridge_z_m"],
         "y_limits": cfg["crane"]["y_limits_m"],
-        "rover_scanner_z": cfg["rover"]["scanner_height_m"],
         "agents": [{"name": a.name, "kind": a.kind, "track": a.track} for a in agents],
         "stations": [{"agent": s["agent"], "start": s["start_s"], "scan": s["scan_s"],
                       "p": s["estimated_position_m"], "fit": s["target_fit_rms_mm"]}

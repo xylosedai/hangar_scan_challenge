@@ -16,17 +16,17 @@ def box_points(low, high, spacing=0.1):
 class RoverBody:
     def __init__(self, cfg):
         r = cfg["rover"]
-        half_l, half_w, top = r["length_m"] / 2, r["width_m"] / 2, r["scanner_height_m"]
-        self.local = np.vstack([
-            box_points((-half_l, -half_w, 0.06), (half_l, half_w, 0.45)),     # chassis
-            box_points((-0.06, -0.06, 0.45), (0.06, 0.06, top - 0.12)),       # mast
-            box_points((-0.12, -0.12, top - 0.12), (0.12, 0.12, top + 0.20)),  # scanner + OS1-32
-        ])
+        half_l, half_w = r["length_m"] / 2, r["width_m"] / 2
+        self.chassis = box_points((-half_l, -half_w, 0.06), (half_l, half_w, 0.45))
+        self.head = box_points((-0.12, -0.12, -0.12), (0.12, 0.12, 0.20))       # scanner
 
-    def points(self, xy, yaw):
+    def points(self, xy, yaw, z=1.45):
+        """z is the current scanner height set by the lift column."""
+        column = box_points((-0.08, -0.08, 0.15), (0.08, 0.08, max(z - 0.12, 0.46)))
+        local = np.vstack([self.chassis, column, self.head + [0, 0, z]])
         c, s = np.cos(yaw), np.sin(yaw)
         rotation = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]])
-        return self.local @ rotation.T + np.array([xy[0], xy[1], 0.0])
+        return local @ rotation.T + np.array([xy[0], xy[1], 0.0])
 
 
 class CraneBody:

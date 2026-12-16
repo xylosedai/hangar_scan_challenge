@@ -61,7 +61,18 @@ class World:
                 for z in cfg["wall_heights_m"]:
                     p = [s, fixed, z] if axis == 0 else [fixed, s, z]
                     points.append(p)
-        return np.array(points, float)
+        # mount each one on the first real surface between the hangar interior and the wall
+        mounted, scene = [], ray_scene(split_long_triangles(self._hangar))
+        for p in np.array(points, float):
+            outward = np.array([p[0] - (lo[0] + hi[0]) / 2, p[1] - (lo[1] + hi[1]) / 2, 0.0])
+            axis = 0 if min(p[0] - lo[0], hi[0] - p[0]) < min(p[1] - lo[1], hi[1] - p[1]) else 1
+            direction = np.zeros(3)
+            direction[axis] = np.sign(outward[axis])
+            start = p - 5.0 * direction
+            t, _ = cast(scene, start, direction[None].astype(np.float32))
+            if np.isfinite(t[0]) and t[0] < 7.0:
+                mounted.append(start + direction * (t[0] - 0.03))
+        return np.array(mounted)
 
     def surveyed_targets(self):
         """Target coordinates as delivered by the site survey (with survey error)."""
@@ -108,7 +119,8 @@ class World:
         return np.concatenate(out)
 
     # ---- terrestrial laser scanner -----------------------------------------
-    def laser_scan(self, position, rotation, divisor, keep_background=False, chunk_cells=8192):
+    def laser_scan(self, position, rotation, divisor, keep_background=False, window=None,
+                   chunk_cells=8192):
         """Yield sensor-frame points for one stationary scan, in chunks.
 
         Returns from the hangar are dropped here as a speed-up: a coarse first
@@ -138,6 +150,10 @@ class World:
         for axis in (0, 1):
             for shift in (-1, 1):
                 grown |= np.roll(mask, shift, axis=axis)
+        if window is not None:       # (world azimuth of the centre, half width)
+            azimuth = np.arctan2(world[:, 1], world[:, 0])
+            offset = np.angle(np.exp(1j * (azimuth - window[0])))
+            grown &= (np.abs(offset) <= window[1]).reshape(n_el, n_az)
         rows, cols = np.nonzero(grown)
 
         bias = self.rng.uniform(-spec["range_bias_m"], spec["range_bias_m"])

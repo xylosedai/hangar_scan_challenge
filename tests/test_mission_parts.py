@@ -1,0 +1,53 @@
+import numpy as np
+import trimesh
+import yaml
+from pathlib import Path
+
+from pipeline.merge import TiledCloud
+from pipeline.resection import resect
+from simulation.robots import RoverBody
+from simulation.world import World
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = yaml.safe_load((ROOT / "config/system.yaml").read_text())
+
+
+def test_resection_recovers_a_known_pose():
+    rng = np.random.default_rng(0)
+    world = rng.uniform(-30, 30, (20, 3))
+    angle = 0.7
+    rotation = np.array([[np.cos(angle), -np.sin(angle), 0], [np.sin(angle), np.cos(angle), 0], [0, 0, 1]])
+    position = np.array([3.0, -4.0, 1.3])
+    local = (world - position) @ rotation
+    found = resect(np.arange(20), local, world)
+    assert np.allclose(found[0], position, atol=1e-6) and np.allclose(found[1], rotation, atol=1e-6)
+
+
+def test_merge_keeps_one_real_point_per_voxel(tmp_path):
+    rng = np.random.default_rng(1)
+    points = rng.uniform(-5, 5, (20000, 3)).astype(np.float32)
+    cloud = TiledCloud(0.5, workdir=tmp_path)
+    cloud.add(points)
+    cloud.add(points)
+    stored = cloud.sample(10 ** 9)
+    assert len(stored) == len(np.unique(np.floor(points / 0.5), axis=0))
+    assert set(map(tuple, stored)) <= set(map(tuple, points))
+
+
+def test_collision_oracle_detects_a_rover_inside_the_object(tmp_path):
+    path = tmp_path / "block.stl"
+    trimesh.creation.box((3, 3, 2)).export(path)
+    world = World(ROOT / "assets/Hangar_model.stl", path, 1, CONFIG)
+    obj = world.ground_truth_object()
+    body = RoverBody(CONFIG)
+    centre = obj.bounds.mean(0)
+    edge = [obj.bounds[0, 0], centre[1]]
+    assert world.contact(body.points(edge, 0.0, 1.45), 0.01)[0].any()
+    clear = [centre[0] + (6 if centre[0] < 0 else -6), centre[1]]
+    assert not world.contact(body.points(clear, 0.0), 0.01)[0].any()
+
+
+def test_pipeline_never_imports_the_truth_side():
+    for source in (ROOT / "pipeline").glob("*.py"):
+        text = source.read_text()
+        assert "simulation.world" not in text and "ground_truth" not in text, source.name

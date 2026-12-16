@@ -9,10 +9,11 @@ CELL = 0.25
 
 
 class FloorGrid:
-    def __init__(self, bounds, static_obstacles, radius):
+    def __init__(self, bounds, static_obstacles, radius, ceiling=1.9):
         self.origin = bounds[0, :2]
         self.shape = tuple(np.ceil((bounds[1, :2] - bounds[0, :2]) / CELL).astype(int))
         self.radius = radius
+        self.ceiling = ceiling
         self.raw = np.zeros(self.shape, bool)
         self.raw[[0, -1], :] = True
         self.raw[:, [0, -1]] = True
@@ -28,7 +29,7 @@ class FloorGrid:
     def add(self, points):
         """Mark anything the rover or its mast could hit."""
         if len(points):
-            low = points[(points[:, 2] > 0.06) & (points[:, 2] < 1.9)]
+            low = points[(points[:, 2] > 0.06) & (points[:, 2] < self.ceiling)]
             if len(low):
                 i = self.index(low[:, :2])
                 self.raw[i[:, 0], i[:, 1]] = True

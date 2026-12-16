@@ -24,6 +24,29 @@ class Planner:
         points = (360 / s) * (self.cfg["vertical_fov_deg"] / 2 / s)
         return azimuth_fraction * points / self.cfg["points_per_second"] + self.cfg["station_overhead_s"]
 
+    def window(self, position, margin_deg=12.0):
+        """Smallest horizontal sector containing the observed surface.
+
+        Returns (window or None, fraction of a full-dome scan time). The mirror
+        sweeps both sides at once, so only sectors under 180 degrees save time.
+        """
+        delta = self.surface.points - position
+        if np.min(np.hypot(delta[:, 0], delta[:, 1])) < 1.0:
+            return None, 1.0
+        az = np.sort(np.arctan2(delta[:, 1], delta[:, 0]))
+        gaps = np.diff(np.append(az, az[0] + 2 * np.pi))
+        widest = int(np.argmax(gaps))
+        width = 2 * np.pi - gaps[widest] + 2 * np.radians(margin_deg)
+        if width >= np.pi:
+            return None, 1.0
+        start = az[(widest + 1) % len(az)] - np.radians(margin_deg)
+        return (float(start + width / 2), float(width / 2)), float(width / np.pi)
+
+    def station_time(self, position, divisor):
+        window, fraction = self.window(position)
+        extra = 0.0 if window is None else 20.0      # separate target pass
+        return self.scan_time(divisor, fraction) + extra, window
+
     def refresh(self):
         """Call after the map has grown: rebuild normals, occluders, coverage."""
         self.surface.update_normals()

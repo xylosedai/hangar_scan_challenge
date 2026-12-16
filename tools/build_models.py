@@ -41,7 +41,7 @@ def save(mesh, name):
 meshes = SRC / "clearpath_platform_description/meshes/a300"
 save(simplify(load(meshes / "chassis.dae"), 7000), "husky_a300/chassis.stl")
 for side in ("left", "right"):
-    save(simplify(load(meshes / f"drivetrain/wheels/outdoor_{side}.stl"), 1500), f"husky_a300/wheel_{side}.stl")
+    save(simplify(load(meshes / f"drivetrain/wheels/outdoor_{side}.stl"), 8000), f"husky_a300/wheel_{side}.stl")
 ouster = SRC / "clearpath_sensors_description/meshes/ouster"
 parts = [load(ouster / f"os1_{p}.dae") for p in ("base", "lidar", "halo")]
 save(simplify(trimesh.util.concatenate(parts), 5000), "ouster_os1/os1.stl")

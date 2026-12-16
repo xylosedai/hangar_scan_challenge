@@ -3,12 +3,12 @@
 # simulator uses: deliberately no better than published.
 
 fixed_lidar:
-  model: Ouster OS1-128
+  model: Ouster OS1-32
   count: 4
   datasheet: https://data.ouster.io/downloads/product-catalog/product-catalog-rev8.pdf
   horizontal_fov_deg: 360
   vertical_fov_deg: 45
-  channels: 128
+  channels: 32
   columns: 2048
   min_range_m: 0.5
   max_range_m: 90
@@ -59,7 +59,11 @@ rover:
   datasheet: https://docs.clearpathrobotics.com/docs_robots/outdoor_robots/husky/a300/user_manual_husky
   length_m: 0.99
   width_m: 0.698
-  scanner_height_m: 1.30           # scanner optical centre on a fixed mast
+  scanner_height_m: 1.45           # scanner optical centre, lift raised (600 mm stroke)
+  scanner_low_m: 0.85              # lowered: 575 mm retracted column, base bracketed at 0.15 m; rovers drive like this
+  lift_model: Ewellix LIFTKIT-UR-600
+  lift_datasheet: https://www.crossco.com/wp-content/uploads/2020/09/Ewelix-Liftkit-Brochure-and-Technical-Specifications.pdf
+  lift_speed_mps: 0.04             # modelled; published 0.08
   speed_mps: 1.0                   # published max 2.0
   accel_mps2: 0.5
   turn_rate_radps: 0.8
@@ -67,7 +71,7 @@ rover:
   charge_hours: 8.0
   clearance_m: 0.35                # planning margin around the footprint
   stop_pose_sigma_m: 0.05          # modelled localisation error when driving (not used for stitching)
-  home_m: [[-36, -32], [-33, -32], [-30, -32], [-27, -32]]
+  home_m: [[-37, -33], [37, -33], [-37, 33], [33, 33]]   # one per corner, clear of the stairs
 
 crane:                             # two underslung single-girder bridges on their own runway
   model: custom underslung bridge crane with telescopic mast

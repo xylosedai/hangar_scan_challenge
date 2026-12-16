@@ -11,6 +11,7 @@ button,select{background:#2b3542;color:inherit;border:1px solid #46566b;border-r
 <div id="panel">Loading…</div>
 <div id="bar"><button id="play">Pause</button><input id="time" type="range" min="0" step="0.5" value="0">
 <span id="clock"></span><label>speed <select id="speed"><option>10</option><option selected>30</option><option>100</option><option>300</option></select>×</label>
+<label>view <select id="view"><option value="">overview</option></select></label>
 <label><input id="fov" type="checkbox" checked> fields of view</label><label><input id="paths" type="checkbox" checked> paths</label>
 <label><input id="cloud" type="checkbox" checked> point cloud</label><label><input id="truth" type="checkbox" checked> object</label></div>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
@@ -69,12 +70,12 @@ function roverModel(){
   for(const x of [-.256,.256]) for(const [y,side] of [[.281,'wheel_left'],[-.281,'wheel_right']]){
     const w = mesh(geom(D.models[side]), mat(0x23262b)); w.position.set(x,y,.165); g.add(w); wheels.push(w);
   }
-  const top = D.rover_scanner_z;
-  const mast = mesh(new THREE.CylinderGeometry(.04,.05,top-.52,16), mat(0x9aa4ae)); mast.rotation.x=Math.PI/2; mast.position.z=.395+(top-.52)/2; g.add(mast);
+  // two-stage lift column, stretched to the current scanner height
+  const column = [[.075,0x6f7b88],[.055,0xaab4be]].map(([r,c])=>{ const m=mesh(new THREE.CylinderGeometry(r,r,1,4), mat(c)); m.rotation.x=Math.PI/2; g.add(m); return m; });
   const os1 = mesh(geom(D.models.os1), mat(0x3a4450)); os1.position.set(.32,0,.46); g.add(os1);
   const nav = spinFov(45, 2.5, 0x55aaff); nav.position.copy(os1.position); g.add(nav);
-  const head = mesh(geom(D.models.faro), mat(0xd9dde2)); head.position.z=top; g.add(head);
-  return {root:g, wheels, head, nav, fanParent:head};
+  const head = mesh(geom(D.models.faro), mat(0xd9dde2)); g.add(head);
+  return {root:g, wheels, head, nav, column};
 }
 const beam = mat(0xd8892b), steel = mat(0x8c99a8);
 function craneModel(){
@@ -88,7 +89,7 @@ function craneModel(){
   const trolley = new THREE.Group(); const t=box(.7,.6,.25,steel); t.position.z=z-.42; trolley.add(t);
   const tubes=[0,1,2,3].map(i=>{const m=mesh(new THREE.CylinderGeometry(.19-.035*i,.19-.035*i,1,20), i%2?steel:mat(0x66717f)); m.rotation.x=Math.PI/2; trolley.add(m); return m;});
   const head = mesh(geom(D.models.faro), mat(0xd9dde2)); head.rotation.x=Math.PI; trolley.add(head); g.add(trolley);
-  return {root:g, trolley, tubes, head, fanParent:head};
+  return {root:g, trolley, tubes, head};
 }
 for(const y of [D.y_limits[0]-1.5, D.y_limits[1]+1.5]){ const rail=mesh(new THREE.BoxGeometry(77,.18,.25), steel); rail.position.set(0,y,D.bridge_z+.55); scene.add(rail); }
 const actors = D.agents.map(a => {
@@ -99,6 +100,11 @@ const actors = D.agents.map(a => {
   let dist=0; const odo=a.track.map((k,i)=>{ if(i) dist+=Math.hypot(k[1]-a.track[i-1][1], k[2]-a.track[i-1][2]); return dist; });
   return {...a, ...m, fan, odo};
 });
+for(const a of actors) document.getElementById('view').add(new Option('follow '+a.name, a.name));
+let followed=null;
+document.getElementById('view').onchange=e=>{ followed=actors.find(a=>a.name===e.target.value)||null;
+  if(!followed){ camera.position.set(-70,-75,55); controls.target.set(0,0,6); } else snap=true; };
+let snap=false;
 const marks = D.collisions.map(c=>{const s=mesh(new THREE.SphereGeometry(.6,16,12), mat(0xff2222,{emissive:0x880000})); s.position.set(...c.position_m); scene.add(s); return [c,s];});
 // final point cloud, revealed near each station once its scan has finished
 const cloud = floats(D.cloud), reveal = new Float32Array(cloud.length/3).fill(D.duration);
@@ -125,7 +131,9 @@ function frame(stamp){
   for(const s of D.stations){ if(now>=s.start+s.scan) done++; else if(now>=s.start) scanning[s.agent]=s; }
   for(const a of actors){
     const [x,y,z,yaw,dist]=pose(a,now);
-    if(a.kind==='rover'){ a.root.position.set(x,y,0); a.root.rotation.z=yaw; a.wheels.forEach(w=>w.rotation.y=dist/.165); }
+    if(a.kind==='rover'){ a.root.position.set(x,y,0); a.root.rotation.z=yaw; a.wheels.forEach(w=>w.rotation.y=dist/.165);
+      a.head.position.z=z; const h=Math.max((z-.12-.15)/2,.05);
+      a.column.forEach((m,i)=>{ m.scale.y=h*1.05; m.position.z=.15+h*(i+.5); }); }
     else { a.root.children[0].position.x=x; a.trolley.position.set(x,y,0); a.head.position.set(0,0,z);
       const top=D.bridge_z-.55, len=Math.max(top-z-.12,.2), seg=len/a.tubes.length;
       a.tubes.forEach((tube,i)=>{ tube.scale.y=seg*1.08; tube.position.z=top-seg*(i+.5); }); }
@@ -135,6 +143,9 @@ function frame(stamp){
     if(s){ a.fan.position.set(x,y,z); a.fan.rotation.set(a.kind==='crane'?Math.PI:0, 0, yaw+spin*(a.kind==='crane'?-1:1), 'ZYX'); }
     if(a.nav) a.nav.visible=$('fov').checked;
   }
+  if(followed){ const [x,y,z]=pose(followed,now); const goal=new THREE.Vector3(x,y,followed.kind==='rover'?.8:z);
+    if(snap){ camera.position.copy(goal).add(new THREE.Vector3(-3,-3.4,1.8)); snap=false; } else camera.position.add(goal.clone().sub(controls.target));
+    controls.target.copy(goal); controls.update(); }
   let lo=0, hi=times.length; while(lo<hi){const m=(lo+hi)>>1; times[m]<=now?lo=m+1:hi=m;} cg.setDrawRange(0,lo);
   fovGroup.visible=$('fov').checked; pathGroup.visible=$('paths').checked; points.visible=$('cloud').checked; truth.visible=$('truth').checked;
   marks.forEach(([c,m])=>m.visible=now>=c.time_s);

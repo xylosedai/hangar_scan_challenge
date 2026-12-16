@@ -1,0 +1,45 @@
+{
+  "target_count": 136,
+  "runs": [
+    {
+      "name": "Boeing 787-10 (sample)",
+      "coverage": 94.3775,
+      "rms": 1.1856553129287972,
+      "stations": 54,
+      "minutes": 34.1,
+      "collisions": 0
+    },
+    {
+      "name": "12 m tank on saddles",
+      "coverage": 90.01350000000001,
+      "rms": 0.6835301050386332,
+      "stations": 24,
+      "minutes": 14.1,
+      "collisions": 0
+    },
+    {
+      "name": "4.6 m table-like structure",
+      "coverage": 92.0875,
+      "rms": 0.8940123430826622,
+      "stations": 16,
+      "minutes": 9.3,
+      "collisions": 0
+    },
+    {
+      "name": "0.4 m bracket",
+      "coverage": 69.498,
+      "rms": 0.6710473330052866,
+      "stations": 15,
+      "minutes": 9.4,
+      "collisions": 0
+    },
+    {
+      "name": "1.5 m flat panel",
+      "coverage": 50.56850000000001,
+      "rms": 0.4802046982731339,
+      "stations": 9,
+      "minutes": 4.5,
+      "collisions": 0
+    }
+  ]
+}
