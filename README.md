@@ -13,7 +13,7 @@ lidars, and 8 FARO Focus Premium scanners fixed head-down under the roof on stoc
 
 ## Run it
 
-Python 3.11 or newer, about 8 GB of RAM and 10 GB of free disk for a large object.
+Python 3.11 or newer, about 8 GB of RAM and 20 GB of free disk for a large object.
 
 ```bash
 pip install -r requirements.txt
