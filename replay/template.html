@@ -51,7 +51,7 @@ const tex = new THREE.CanvasTexture(cv);
     const face = D.half[0]-Math.abs(x) < D.half[1]-Math.abs(y) ? new THREE.Vector3(-Math.sign(x),0,0) : new THREE.Vector3(0,-Math.sign(y),0);
     m.up.copy(UP); m.lookAt(m.position.clone().add(face)); m.updateMatrix(); boards.setMatrixAt(i, m.matrix); }
   scene.add(boards); }
-const fovGroup = new THREE.Group(), pathGroup = new THREE.Group(), planGroup = new THREE.Group(); scene.add(fovGroup, pathGroup, planGroup);
+const pathGroup = new THREE.Group(), planGroup = new THREE.Group(); scene.add(pathGroup, planGroup);
 const lineMat = (color, opacity) => new THREE.LineBasicMaterial({color, transparent:true, opacity});
 // wireframe of a spinning lidar's vertical field of view, +X forward, with the hidden rear sector left open
 function spinFov(vfov, range, color, blind=0){
@@ -76,14 +76,6 @@ function scanner(parent, flip){
   const mirror = part('faro_focus_mirror', 0x9fc4e8, {metalness:.7, roughness:.15}); head.add(mirror);
   return {root, head, mirror};
 }
-// fixed lidars on wall brackets, looking at the middle of the floor
-for(const p of D.fixed){
-  const inward = new THREE.Vector3(-p[0],-p[1],-p[2]).normalize();
-  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -Math.asin(inward.z), Math.atan2(inward.y,inward.x), 'ZYX'));
-  const arm = at(part('brackets_wall_arm', 0x8c99a8), ...p); arm.rotation.z = p[0]>0 ? 0 : Math.PI;
-  const unit = at(part('ouster_os1_os1', 0x3a4450), ...p); unit.quaternion.copy(q);
-  const fov = spinFov(D.fixed_vfov, 12, 0x55aaff); fov.position.set(...p); fov.quaternion.copy(q); fovGroup.add(fov);
-}
 const R = D.rover;
 function roverModel(){
   const g = new THREE.Group(), wheels = [], off = R.chassis_offset_m, base = R.column_base_z_m, lm = R.lidar_mount_m;
@@ -102,30 +94,22 @@ function roverModel(){
   const nav = spinFov(45, 2.5, 0x55aaff, R.lidar_blind_rear_deg); at(nav, ...lm, g);
   return {root:g, wheels, faro, nav, lower, upper, adapter};
 }
-const beam = 0xd8892b, steel = 0x8c99a8;
-function craneModel(){
-  const g = new THREE.Group(), [y0,y1] = D.y_limits, z = D.bridge_z, end = y1+1.5;
-  const bridge = new THREE.Group(); g.add(bridge); const wheels=[];
-  at(part('crane_girder', beam), 0,0,z, bridge);
-  for(const y of [-end,end]){ at(part('crane_end_truck', beam), 0,y,z, bridge);
-    for(const x of [-.8,.8]) for(const s of [-1,1]) wheels.push(at(part('crane_wheel', 0x3f4650), x, y+s*.10, z+.52, bridge)); }
-  const trolley = new THREE.Group(); g.add(trolley); at(part('crane_trolley', steel), 0,0,z, trolley);
-  // rigid-chain column: links pay out of the magazine on the trolley
-  const link = geom(D.models.crane_chain_link);
-  const chain = new THREE.InstancedMesh(link, mat(0x66717f), 95); chain.frustumCulled=false; trolley.add(chain);
-  const flange = at(part('crane_mast_flange', steel), 0,0,0, trolley);
-  const faro = scanner(trolley, true);
-  return {root:g, bridge, trolley, chain, flange, faro, wheels};
+// overhead mounts: I-beam clamp on the roof, stock extension column, custom scanner plate
+const steel = 0x8c99a8;
+for(const [x,y,z,roof] of D.mounts){
+  const foot = z + D.plate_top - .012, top = roof - D.clamp_height;
+  at(part('overhead_mount_plate', 0x59626e), x,y,foot);
+  at(part('overhead_mount_column', 0xb8c0ca), x,y,z + D.plate_top).scale.z = top - (z + D.plate_top) + .03;
+  at(part('overhead_mount_clamp', 0x30353c), x,y,top);
 }
-// runways hang from the roof structure
-for(const s of [-1,1]) at(part('crane_runway', steel), 0, s*(D.y_limits[1]+1.5), D.bridge_z+.65);
-for(const [x,y,top] of D.hangers){ const len = top-(D.bridge_z+.8);
-  const rod = mesh(new THREE.CylinderGeometry(.03,.03,len,8), mat(steel)); rod.rotation.x=Math.PI/2; at(rod, x,y,top-len/2); }
+function headModel(){
+  const g = new THREE.Group(); return {root:g, faro:scanner(g, true), wheels:[]};
+}
 const actors = D.agents.map(a => {
-  const m = a.kind==='rover' ? roverModel() : craneModel(); scene.add(m.root);
+  const m = a.kind==='rover' ? roverModel() : headModel(); scene.add(m.root);
   const fan = laserFan(9); fan.visible=false; scene.add(fan);
   const color = a.kind==='rover' ? 0x66dd88 : 0xffb347;
-  // path travelled so far (rovers: on the floor; cranes: the scanner through 3D)
+  // path travelled so far (only the rovers move)
   const pts = a.track.map(k=>new THREE.Vector3(k[1],k[2], a.kind==='rover'? .05 : k[3]));
   const path = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lineMat(color,.75)); path.frustumCulled=false; pathGroup.add(path);
   // planned path, drawn dashed before the robot moves
@@ -176,16 +160,10 @@ function frame(stamp){
       a.faro.root.position.set(0,0,z);
       const moving = dist - pose(a, now-1)[4] > .01;
       a.nav.visible = $('fov').checked && (moving || now<1);
-    } else {
-      a.bridge.position.x=x; a.trolley.position.set(x,y,0); a.faro.root.position.set(0,0,z);
-      a.wheels.forEach(w=>w.rotation.y=x/.135);
-      const top=D.bridge_z-.75, bottom=z+.14, m=new THREE.Object3D(); let n=0;
-      for(let c=top-.09; c>bottom+.02 && n<95; c-=.186, n++){ m.position.set(0,0,c); m.updateMatrix(); a.chain.setMatrixAt(n, m.matrix); }
-      a.chain.count=n; a.chain.instanceMatrix.needsUpdate=true; a.flange.position.z=z+.13;
-    }
+    } else a.faro.root.position.set(x,y,z);
     a.faro.head.rotation.z = spin; a.faro.mirror.rotation.y = s ? now*40 : 0;
     a.fan.visible=!!s && $('fov').checked;
-    if(s){ a.fan.position.set(x,y,z); a.fan.rotation.set(a.kind==='crane'?Math.PI:0, 0, yaw+spin*(a.kind==='crane'?-1:1), 'ZYX'); }
+    if(s){ a.fan.position.set(x,y,z); a.fan.rotation.set(a.kind==='fixed'?Math.PI:0, 0, yaw+spin*(a.kind==='fixed'?-1:1), 'ZYX'); }
     a.path.geometry.setDrawRange(0, after(a.track, now, q=>q[0]));
     // the latest plan stays on screen while the robot is still following it
     const i = after(a.plans, now+1.5, p=>p.t)-1;
@@ -196,7 +174,7 @@ function frame(stamp){
     if(snap){ camera.position.copy(goal).add(new THREE.Vector3(-3,-3.4,1.8)); snap=false; } else camera.position.add(goal.clone().sub(controls.target));
     controls.target.copy(goal); controls.update(); }
   let lo=0, hi=times.length; while(lo<hi){const m=(lo+hi)>>1; times[m]<=now?lo=m+1:hi=m;} cg.setDrawRange(0,lo);
-  fovGroup.visible=$('fov').checked && now<D.discovery; pathGroup.visible=planGroup.visible=$('paths').checked; points.visible=$('cloud').checked; truth.visible=$('truth').checked;
+  pathGroup.visible=planGroup.visible=$('paths').checked; points.visible=$('cloud').checked; truth.visible=$('truth').checked;
   marks.forEach(([c,m])=>m.visible=now>=c.time_s);
   const hits=D.collisions.filter(c=>c.time_s<=now);
   panel.textContent=`Mission time ${clock(now)} of ${clock(D.duration)}\nStations scanned ${done} of ${D.stations.length}\nCollisions so far: ${hits.length}`

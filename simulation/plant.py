@@ -8,7 +8,7 @@ module except to draw the replay and to score the run.
 import numpy as np
 
 from pipeline.motion import keyframes
-from simulation.robots import RoverBody, CraneBody
+from simulation.robots import RoverBody, mount_points
 
 
 def yaw_matrix(yaw):
@@ -44,7 +44,7 @@ class Plant:
         self.robots = {}
         self.collisions = []
         self.errors = []               # navigation error at each stop, for the report only
-        self.rover_body, self.crane_body = RoverBody(config), CraneBody(config)
+        self.rover_body = RoverBody(config)
         self.extrinsic = {}            # lidar mounting error per rover (x, y, yaw)
 
     def add_rover(self, name, position, yaw):
@@ -55,9 +55,19 @@ class Plant:
                                 self.rng.normal(0, np.radians(cfg["lidar_mount_error_deg"])))
         self.robots[name].key(0.0)
 
-    def add_crane(self, name, position):
-        self.robots[name] = _Robot(name, "crane", position, 0.0)
-        self.robots[name].key(0.0)
+    def add_fixed(self, name, position, roof_z):
+        """A scanner fixed head-down under the roof. Its mount is checked once against hangar and object."""
+        robot = self.robots[name] = _Robot(name, "fixed", position, 0.0)
+        # installed within a few centimetres and degrees of plan; the software has to find the truth
+        robot.position = robot.station = robot.commanded + self.rng.normal(0, 0.02, 3)
+        robot.rotation = (small_tilt(self.rng, 0.004) @ yaw_matrix(self.rng.normal(0, 0.01))
+                          @ np.diag([1.0, -1.0, -1.0]))
+        robot.key(0.0)
+        for part, points in mount_points(self.cfg, position, roof_z).items():
+            for label, hits in zip(("object", "hangar"), self.world.contact(points, 0.01)):
+                if hits.any():
+                    self.collisions.append({"robot": name, "part": part, "with": label, "time_s": 0.0,
+                                            "position_m": np.round(points[hits][0], 2).tolist()})
 
     def mark(self, name, t):
         """Note that the robot was still here at time t."""
@@ -66,9 +76,7 @@ class Plant:
     # ---- collisions -------------------------------------------------------
     def check(self, name, t):
         robot = self.robots[name]
-        body = self.rover_body if robot.kind == "rover" else self.crane_body
-        parts = (body.parts(robot.position[:2], robot.yaw, robot.position[2]) if robot.kind == "rover"
-                 else body.parts(robot.position))
+        parts = self.rover_body.parts(robot.position[:2], robot.yaw, robot.position[2])
         for part, points in parts.items():
             for label, hits in zip(("object", "hangar"), self.world.contact(points, 0.01)):
                 if hits.any() and not any(c["robot"] == name and c["with"] == label and c["part"] == part
@@ -150,39 +158,6 @@ class Plant:
         return self.world.lidar_scan(origin, yaw_matrix(robot.yaw + dyaw), spec,
                                      blind_rear_deg=cfg["lidar_blind_rear_deg"])
 
-    # ---- crane actuators --------------------------------------------------
-    def move_crane(self, name, goal, start):
-        """Retract, travel, descend. Returns the duration."""
-        cfg, robot = self.cfg["crane"], self.robots[name]
-        here, goal = robot.commanded, np.array(goal, float)
-        if np.linalg.norm(goal - here) < 0.01:
-            return 0.0
-        top = cfg["retracted_scanner_z_m"]
-        legs = [np.array([here[0], here[1], top]), np.array([goal[0], goal[1], top]), goal]
-        t = start
-        robot.position = here.copy()                 # stop error does not accumulate (absolute encoders)
-        robot.key(t)
-        for leg in legs:
-            origin = robot.position.copy()
-            delta = leg - origin
-            length = float(np.linalg.norm(delta))
-            if length < 1e-6:
-                continue
-            if abs(delta[2]) > 1e-6:
-                speed, accel = cfg["mast_speed_mps"], cfg["mast_accel_mps2"]
-                drive_length = abs(delta[2])
-            else:       # bridge and trolley together; the longer axis sets the time
-                speed, accel = cfg["bridge_speed_mps"], cfg["bridge_accel_mps2"]
-                drive_length = float(max(abs(delta[0]), abs(delta[1])))
-            frames = keyframes(drive_length, speed, accel, 0.4)
-            for dt, s in frames:
-                robot.position = origin + delta * s / drive_length
-                self.check(name, t + dt)
-                robot.key(t + dt)
-            t += frames[-1][0]
-        robot.commanded = goal.copy()
-        return t - start
-
     # ---- stops and the scanner --------------------------------------------
     def park(self, name, estimate=None):
         """The robot is stationary: fix the true scanner pose for this stop."""
@@ -192,10 +167,6 @@ class Plant:
             robot.rotation = yaw_matrix(robot.yaw) @ small_tilt(self.rng, 0.004)
             if estimate is not None:
                 self.errors.append(float(np.linalg.norm(robot.position[:2] - estimate[:2])))
-        else:
-            robot.position = robot.commanded + self.rng.normal(0, self.cfg["crane"]["stop_pose_sigma_m"], 3)
-            robot.station = robot.position.copy()
-            robot.rotation = yaw_matrix(self.rng.normal(0, 0.003)) @ np.diag([1.0, -1.0, -1.0])
 
     def observe_targets(self, name):
         robot = self.robots[name]

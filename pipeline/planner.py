@@ -83,22 +83,23 @@ class Planner:
         density = cos / np.maximum(dist * self.step(divisor), 1e-6) ** 2
         return 1 - np.exp(-density * np.pi * COVER_RADIUS ** 2), dist, cos
 
-    def choose_divisor(self, dist, cos):
+    def choose_divisor(self, dist, cos, allowed=None):
+        allowed = allowed or self.cfg["resolution_divisors"]
         weight = self.open * cos
         if weight.sum() <= 0:
-            return max(self.cfg["resolution_divisors"])
+            return max(allowed)
         order = np.argsort(dist)
         cum = np.cumsum(weight[order])
         typical = dist[order][np.searchsorted(cum, 0.75 * cum[-1])]
-        for divisor in sorted(self.cfg["resolution_divisors"], reverse=True):
+        for divisor in sorted(allowed, reverse=True):
             if typical * self.step(divisor) <= SPACING_GOAL:
                 return divisor
-        return min(self.cfg["resolution_divisors"])
+        return min(allowed)
 
-    def evaluate(self, position):
+    def evaluate(self, position, allowed=None):
         """Expected newly covered fraction of the observed surface, and resolution."""
         dist, cos = self.visibility(position)
-        divisor = self.choose_divisor(dist, cos)
+        divisor = self.choose_divisor(dist, cos, allowed)
         density = cos / np.maximum(dist * self.step(divisor), 1e-6) ** 2
         p = 1 - np.exp(-density * np.pi * COVER_RADIUS ** 2)
         return float(np.sum(self.open * p) / max(len(self.ids), 1)), divisor

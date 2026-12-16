@@ -1,7 +1,8 @@
 """Merge registered scans into one cloud, one measured point per small voxel.
 
 Points stream to disk in spatial tiles; only 4-byte voxel keys stay in memory.
-No point is moved, averaged or invented: the first return in a voxel is kept.
+No point is moved, averaged or invented. Each voxel keeps one measured return, preferring
+the one taken from the shortest range (lidar noise grows with range).
 """
 
 import shutil
@@ -102,3 +103,58 @@ class TiledCloud:
 
     def close(self):
         shutil.rmtree(self.dir, ignore_errors=True)
+
+
+class RangeRankedCloud:
+    """One TiledCloud per range band; on writing, the nearest band wins each voxel."""
+
+    def __init__(self, voxel=0.004, workdir=None, edges_m=(10.0, 16.0, 24.0)):
+        self.voxel, self.edges = voxel, np.asarray(edges_m, float)
+        self.bands = [TiledCloud(voxel, workdir) for _ in range(len(edges_m) + 1)]
+        self.count = 0
+
+    def add(self, points, station):
+        if not len(points):
+            return
+        dist = np.linalg.norm(np.asarray(points, np.float32) - np.asarray(station, np.float32), axis=1)
+        band = np.searchsorted(self.edges, dist)
+        for i, cloud in enumerate(self.bands):
+            cloud.add(points[band == i])
+
+    def _tiles(self):
+        """Yield merged points tile by tile."""
+        for tile_key in sorted(set().union(*(b.tiles for b in self.bands))):
+            data = np.concatenate([np.fromfile(b.dir / f"{tile_key}.bin", "<f4").reshape(-1, 3)
+                                   for b in self.bands if tile_key in b.tiles])
+            q = np.floor(data.astype(np.float64) / self.voxel).astype(np.int64) + (1 << 19)
+            _, first = np.unique((q[:, 0] << 40) | (q[:, 1] << 20) | q[:, 2], return_index=True)
+            yield data[first]
+
+    def write_ply(self, path):
+        body = Path(str(path) + ".body")
+        self.count = 0
+        with open(body, "wb") as out:
+            for data in self._tiles():
+                data.astype("<f4").tofile(out)
+                self.count += len(data)
+        if self.count == 0:
+            body.unlink()
+            raise RuntimeError("No object points were measured; refusing to write an empty PLY.")
+        header = ("ply\nformat binary_little_endian 1.0\n"
+                  f"element vertex {self.count}\n"
+                  "property float x\nproperty float y\nproperty float z\nend_header\n")
+        with open(path, "wb") as out, open(body, "rb") as part:
+            out.write(header.encode("ascii"))
+            shutil.copyfileobj(part, out, 1 << 24)
+        body.unlink()
+        return self.count
+
+    def sample(self, n=200_000, seed=0):
+        rng = np.random.default_rng(seed)
+        total = sum(len(b) for b in self.bands)
+        frac = min(1.0, n / max(self.count or total, 1))
+        return np.concatenate([data[rng.random(len(data)) < frac] for data in self._tiles()])
+
+    def close(self):
+        for b in self.bands:
+            b.close()

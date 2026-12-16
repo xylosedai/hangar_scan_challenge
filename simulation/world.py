@@ -191,17 +191,12 @@ class World:
             points += noise[:, 1:] * (angle_sigma * dist / np.sqrt(2))[:, None].astype(np.float32)
             yield points
 
-    def runway_hangers(self):
-        """[x, y, z_top] of the rods that hang the crane runways from the roof structure."""
-        half = self.cfg["crane"]["y_limits_m"][1] + 1.5
-        z = self.cfg["crane"]["bridge_z_m"] + 0.80
-        rods = []
-        for x in np.arange(-33.0, 34.0, 11.0):
-            for y in (-half, half):
-                t, _ = cast(self._hangar_scene, np.array([x, y, z]), np.array([[0, 0, 1]], np.float32))
-                if np.isfinite(t[0]):
-                    rods.append([float(x), float(y), round(float(z + t[0]), 2)])
-        return rods
+    def roof_above(self, position):
+        """Height of the hangar structure straight above a mounting point."""
+        t, _ = cast(self._hangar_scene, np.array(position, float), np.array([[0, 0, 1]], np.float32))
+        if not np.isfinite(t[0]):
+            raise ValueError(f"No structure above {position} to mount a scanner on")
+        return float(position[2] + t[0])
 
     # ---- collision oracle (simulator only) ---------------------------------
     def contact(self, points, margin=0.0):

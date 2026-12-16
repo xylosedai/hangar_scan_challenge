@@ -3,42 +3,42 @@
   "runs": [
     {
       "name": "Boeing 787-10 (sample)",
-      "coverage": 93.906,
-      "rms": 1.257930389422898,
-      "stations": 53,
-      "minutes": 37.1,
+      "coverage": 92.201,
+      "rms": 1.8351739463770418,
+      "stations": 52,
+      "minutes": 22.7,
       "collisions": 0
     },
     {
       "name": "12 m tank on saddles",
-      "coverage": 89.95649999999999,
-      "rms": 0.9244516023073225,
-      "stations": 23,
-      "minutes": 18.0,
+      "coverage": 89.3125,
+      "rms": 1.701459016286797,
+      "stations": 27,
+      "minutes": 8.4,
       "collisions": 0
     },
     {
       "name": "4.6 m table-like structure",
-      "coverage": 90.322,
-      "rms": 0.8691365785974162,
-      "stations": 16,
-      "minutes": 9.9,
+      "coverage": 89.839,
+      "rms": 1.559789697711679,
+      "stations": 19,
+      "minutes": 4.0,
       "collisions": 0
     },
     {
       "name": "0.4 m bracket",
-      "coverage": 69.8325,
-      "rms": 0.6115847217816847,
-      "stations": 13,
-      "minutes": 5.7,
+      "coverage": 69.68299999999999,
+      "rms": 1.4946159883495722,
+      "stations": 17,
+      "minutes": 2.6,
       "collisions": 0
     },
     {
       "name": "1.5 m flat panel",
-      "coverage": 50.515,
-      "rms": 0.44831832411017025,
-      "stations": 9,
-      "minutes": 4.6,
+      "coverage": 50.50449999999999,
+      "rms": 1.6450197101924406,
+      "stations": 15,
+      "minutes": 2.8,
       "collisions": 0
     }
   ]

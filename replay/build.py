@@ -46,12 +46,12 @@ def build_replay(path, mission, agents, cloud):
         "cloud": b64(cloud),
         "targets": b64(mission.world.targets_true),
         "half": np.round(half, 2).tolist(),
-        "fixed": cfg["fixed_lidar"]["positions_m"],
-        "fixed_vfov": cfg["fixed_lidar"]["vertical_fov_deg"],
         "discovery": mission.discovery_time,
-        "bridge_z": cfg["crane"]["bridge_z_m"],
-        "y_limits": cfg["crane"]["y_limits_m"],
-        "hangers": mission.world.runway_hangers(),
+        # one roof mount per overhead scanner: [x, y, scanner z, roof z]
+        "mounts": [[*np.round(robots[name].commanded, 3).tolist(), round(roof, 3)]
+                   for name, roof in mission.roof.items()],
+        "plate_top": cfg["overhead_mount"]["plate_top_above_centre_m"],
+        "clamp_height": cfg["overhead_mount"]["clamp_height_m"],
         "rover": {k: cfg["rover"][k] for k in ("chassis_offset_m", "column_base_z_m", "lidar_mount_m",
                                                "scanner_low_m", "lidar_blind_rear_deg")},
         # where the hardware really went (simulator truth), and the paths the software planned

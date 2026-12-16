@@ -2,19 +2,6 @@
 # "published" values come from the linked datasheet. "modelled" values are what the
 # simulator uses: deliberately no better than published.
 
-fixed_lidar:
-  model: Ouster OS1-32
-  count: 4
-  datasheet: https://data.ouster.io/downloads/product-catalog/product-catalog-rev8.pdf
-  horizontal_fov_deg: 360
-  vertical_fov_deg: 45
-  channels: 32
-  columns: 2048
-  min_range_m: 0.5
-  max_range_m: 90
-  range_noise_sigma_m: 0.02        # modelled
-  positions_m: [[-39.6, -35.6, 17], [39.6, -35.6, 17], [-39.6, 35.6, 17], [39.6, 35.6, 17]]   # 0.4 m wall brackets
-
 rover_lidar:
   model: Ouster OS1-32
   datasheet: https://data.ouster.io/downloads/product-catalog/product-catalog-rev8.pdf
@@ -45,7 +32,7 @@ scanner:
   max_incidence_deg: 82            # modelled
   weight_kg: 4.4
   battery_hours: 4.0
-  battery_swap_s: 120              # modelled hot-swap
+  charge_hours: 4.0                # modelled: no charge time found in FARO's published documents
 
 targets:                           # surveyed checkerboard targets fixed to the hangar
   survey_sigma_m: 0.0005
@@ -84,19 +71,23 @@ rover:
   clearance_m: 0.35                # planning margin around the footprint
   home_m: [[-37, -33], [37, -33], [-37, 33], [33, 33]]   # one per corner, clear of the stairs
 
-crane:                             # two underslung single-girder bridges on their own runway
-  model: custom underslung bridge crane with telescopic mast
-  count: 2
-  bridge_z_m: 18.6                 # passes below the existing hangar crane
-  retracted_scanner_z_m: 17.7
-  lowest_scanner_z_m: 1.0
-  x_limits_m: [-37, 37]
-  y_limits_m: [-32, 32]
-  bridge_speed_mps: 0.5
-  trolley_speed_mps: 0.5
-  mast_speed_mps: 0.25
-  bridge_accel_mps2: 0.1           # modelled; bridge and trolley
-  mast_accel_mps2: 0.05            # modelled
-  mast_radius_m: 0.20
-  min_bridge_gap_m: 3.0
-  stop_pose_sigma_m: 0.02
+overhead_scanner:                  # FARO scanners fixed head-down under the roof; nothing overhead moves
+  model: FARO Focus Premium (settings under `scanner`)
+  count: 8
+  # scanner optical centres, above the existing hangar crane (its trolley tops out at 23.39 m)
+  positions_m: [[-28, -18, 24.5], [-28, 18, 24.5], [-4, -18, 24.5], [-4, 18, 24.5],
+                [14, -18, 24.5], [14, 18, 24.5], [32, -18, 24.5], [32, 18, 24.5]]
+  resolution_divisors: [1, 2, 4]   # farther from the object than the rovers, so finer settings
+  power: mains through the FARO automation interface (to be confirmed with FARO for the Premium)
+
+overhead_mount:                    # one per scanner; see the bill of materials
+  clamp: Chief CMA360 I-beam clamp
+  clamp_datasheet: https://www.markertek.com/product/chf-cma360/chief-i-beam-clamp-black
+  clamp_rating_kg: 113
+  column: Chief CMS0810 adjustable extension column, 1.5 in NPT
+  column_datasheet: https://www.fullcompass.com/prod/089673-chief-cms0810-8-10-adjustable-extension-column
+  column_rating_kg: 227
+  column_length_range_m: [2.438, 3.048]
+  column_radius_m: 0.0242          # 1.5 in NPT pipe, 48.3 mm outside diameter
+  clamp_height_m: 0.10             # modelled
+  plate_top_above_centre_m: 0.137  # custom plate on the scanner base

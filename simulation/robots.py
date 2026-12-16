@@ -39,21 +39,14 @@ class RoverBody:
         return np.vstack(list(self.parts(xy, yaw, z).values()))
 
 
-class CraneBody:
-    def __init__(self, cfg):
-        c = cfg["crane"]
-        self.z = c["bridge_z_m"]
-        self.radius = c["mast_radius_m"]
-        y0, y1 = c["y_limits_m"]
-        self.girder = box_points((-0.2, y0 - 1.5, self.z - 0.3), (0.2, y1 + 1.5, self.z + 0.3), 0.25)
-        self.ends = np.vstack([box_points((-1.0, y - 0.15, self.z - 0.2), (1.0, y + 0.15, self.z + 0.45))
-                               for y in (y0 - 1.5, y1 + 1.5)])
-        self.trolley = box_points((-0.4, -0.35, self.z - 0.75), (0.4, 0.35, self.z - 0.3))
-        self.head = box_points((-0.12, -0.12, -0.11), (0.12, 0.12, 0.13), 0.07)
-
-    def parts(self, position):
-        x, y, z = position
-        mast = box_points((x - self.radius, y - self.radius, min(z + 0.13, self.z - 0.76)),
-                          (x + self.radius, y + self.radius, self.z - 0.75), 0.2)
-        return {"bridge girder": self.girder + [x, 0, 0], "end trucks": self.ends + [x, 0, 0],
-                "trolley": self.trolley + [x, y, 0], "mast": mast, "FARO scanner": self.head + [x, y, z]}
+def mount_points(config, position, roof_z):
+    """Surface points of one fixed scanner with its plate, column and clamp, head down."""
+    m = config["overhead_mount"]
+    x, y, z = position
+    base = z + m["plate_top_above_centre_m"]
+    radius = m["column_radius_m"]
+    return {"FARO scanner": box_points((x - 0.12, y - 0.12, z - 0.11), (x + 0.12, y + 0.12, base), 0.05),
+            "drop column": box_points((x - radius, y - radius, base),
+                                      (x + radius, y + radius, roof_z - m["clamp_height_m"]), 0.05),
+            "beam clamp": box_points((x - 0.15, y - 0.08, roof_z - m["clamp_height_m"]),
+                                     (x + 0.15, y + 0.08, roof_z - 0.03), 0.03)}

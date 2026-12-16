@@ -84,3 +84,27 @@ def test_localiser_recovers_a_drifted_pose_from_the_hangar_map(tmp_path):
     localiser = Localiser(hangar, position + [0.15, -0.1], yaw + 0.02)
     assert localiser.correct(sweep, mount)
     assert np.linalg.norm(localiser.position - position) < 0.02 and abs(localiser.yaw - yaw) < 0.002
+
+
+def test_merge_prefers_the_point_taken_from_closer(tmp_path):
+    from pipeline.merge import RangeRankedCloud
+    cloud = RangeRankedCloud(0.5, workdir=tmp_path)
+    far, near = np.array([[1.1, 1.1, 1.1]]), np.array([[1.2, 1.2, 1.2]])
+    cloud.add(far, [1.1, 1.1, 31.1])
+    cloud.add(near, [1.2, 1.2, 3.2])
+    cloud.write_ply(tmp_path / "out.ply")
+    assert cloud.count == 1 and np.allclose(cloud.sample(10), near)
+
+
+def test_every_roof_column_is_a_length_the_product_adjusts_to():
+    hangar = ROOT / "assets/Hangar_model.stl"
+    world = World.__new__(World)
+    from simulation.world import ray_scene
+    from pipeline.mesh_utils import split_long_triangles
+    world._hangar_scene = ray_scene(split_long_triangles(trimesh.load_mesh(hangar, process=False), 1.0))
+    mount = CONFIG["overhead_mount"]
+    low, high = mount["column_length_range_m"]
+    for position in CONFIG["overhead_scanner"]["positions_m"]:
+        drop = (world.roof_above(position) - mount["clamp_height_m"]
+                - position[2] - mount["plate_top_above_centre_m"])
+        assert low <= drop <= high

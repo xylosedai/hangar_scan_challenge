@@ -17,9 +17,9 @@ import yaml
 
 from pipeline.localisation import Localiser, yaw_matrix
 from pipeline.mapping import HangarMap, SurfaceMap, remove_isolated
-from pipeline.merge import TiledCloud
+from pipeline.merge import RangeRankedCloud
 from pipeline.motion import move_time, keyframes
-from pipeline.navigation import FloorGrid, HeightMap, clear_line, distances_from, shortcut, trace
+from pipeline.navigation import FloorGrid, clear_line, distances_from, shortcut, trace
 from pipeline.planner import Planner, lattice
 from pipeline.resection import resect
 from simulation.robot_contacts import find_robot_contacts
@@ -27,15 +27,6 @@ from simulation.plant import Plant
 from simulation.world import World
 
 ROOT = Path(__file__).resolve().parent
-
-
-def look_at_rotation(position, target):
-    """Sensor-to-world rotation of a fixed lidar: +X forward, +Z roughly up."""
-    forward = np.asarray(target, float) - position
-    forward /= np.linalg.norm(forward)
-    left = np.cross([0.0, 0.0, 1.0], forward)
-    left /= np.linalg.norm(left)
-    return np.column_stack((forward, left, np.cross(forward, left)))
 
 
 class Agent:
@@ -70,16 +61,16 @@ class Mission:
         self.world = World(args.hangar, args.object, args.seed, self.cfg)
         self.survey = self.world.surveyed_targets()
         Path(args.output).parent.mkdir(parents=True, exist_ok=True)
-        self.cloud = TiledCloud(voxel=args.voxel, workdir=Path(args.output).parent)
+        self.cloud = RangeRankedCloud(voxel=args.voxel, workdir=Path(args.output).parent)
         rover = self.cfg["rover"]
         radius = (np.hypot(rover["length_m"] / 2 + rover["chassis_offset_m"], rover["width_m"] / 2)
                   + rover["clearance_m"])
         # Rovers drive with the lift lowered; the second grid says where it may be raised.
         self.grid = FloorGrid(self.map.bounds, self.map.obstacles, radius, rover["scanner_low_m"] + 0.35)
         self.tall = FloorGrid(self.map.bounds, self.map.obstacles, radius, rover["scanner_height_m"] + 0.45)
-        self.height = HeightMap(self.map.bounds)
         self.plant = Plant(self.world, self.cfg, args.seed)
         self.stations, self.log_lines, self.plans = [], [], []
+        self.roof = {}
         self.reported = 0
 
     def log(self, message):
@@ -98,46 +89,27 @@ class Mission:
         self.reported = len(self.plant.collisions)
 
     # ---- phase 1: find the object -----------------------------------------
-    def discover(self, cranes):
-        found = []
-        spec = self.cfg["fixed_lidar"]
-        for position in spec["positions_m"]:
-            position = np.array(position, float)
-            rotation = look_at_rotation(position, [0, 0, 0])
-            pose = resect(*self.world.observe_targets(position, rotation), self.survey)
-            if pose is None:
-                continue
-            local = self.world.lidar_scan(position, rotation, spec, frames=5)
-            points = self.map.foreground(local @ pose[1].T + pose[0], 0.10)
-            found.append(remove_isolated(points, 1.0))
-        os1_points = np.vstack(found) if found else np.empty((0, 3))
-        self.log(f"Fixed lidar: {len(os1_points):,} returns not explained by the hangar")
-
-        # Coarse laser sweep from above: catches small or flat parts the OS1s miss.
+    def discover(self, heads):
+        """Every roof scanner takes one coarse scan at the same time; what the hangar map cannot
+        explain is the object."""
         survey_points, views = [], []
-        xl, yl = self.cfg["crane"]["x_limits_m"], self.cfg["crane"]["y_limits_m"]
-        z = self.cfg["crane"]["retracted_scanner_z_m"]
-        plan = [(0, -18), (1, 18)]
-        for bridge, x in plan:
-            for y in (yl[0] / 2, yl[1] / 2):
-                crane = cranes[bridge]
-                duration = self.move_crane(crane, np.array([x, y, z]))
-                self.plant.park(crane.name)
-                pose = self.pose_from_targets(crane.name)
-                scan_s = self.planner_time(16, 1.0)
-                crane.time += scan_s
-                crane.scan_time += scan_s
-                crane.scans += 1
-                crane.key()
-                self.plant.mark(crane.name, crane.time)
-                if pose is None:
-                    continue
-                for local in self.plant.laser_scan(crane.name, 16, keep_background=True):
-                    points = self.map.foreground(local @ pose[1].T + pose[0], 0.04, 0.015)
-                    survey_points.append(points)
-                    views.append(pose[0])
-                self.stations.append(self.record(crane, pose, 16, duration, scan_s, "survey"))
-        return os1_points, survey_points, views
+        for head in heads:
+            self.plant.park(head.name)
+            pose = self.pose_from_targets(head.name)
+            scan_s = self.planner_time(16, 1.0)
+            head.time += scan_s
+            head.scan_time += scan_s
+            head.scans += 1
+            head.key()
+            self.plant.mark(head.name, head.time)
+            if pose is None:
+                self.log(f"{head.name}: too few targets visible")
+                continue
+            for local in self.plant.laser_scan(head.name, 16, keep_background=True):
+                survey_points.append(self.map.foreground(local @ pose[1].T + pose[0], 0.04, 0.015))
+                views.append(pose[0])
+            self.stations.append(self.record(head, pose, 16, 0.0, scan_s, "survey"))
+        return survey_points, views
 
     def planner_time(self, divisor, fraction):
         return Planner.scan_time(type("T", (), {"cfg": self.cfg["scanner"]})(), divisor, fraction)
@@ -150,31 +122,6 @@ class Mission:
                 "target_fit_rms_mm": round(pose[2] * 1000, 3), "targets_used": pose[3]}
 
     # ---- motion -----------------------------------------------------------
-    def move_crane(self, crane, goal):
-        cfg = self.cfg["crane"]
-        top = cfg["retracted_scanner_z_m"]
-        start = crane.position.copy()
-        legs = [start, np.array([start[0], start[1], top]), np.array([goal[0], goal[1], top]), goal]
-        if np.linalg.norm(goal - start) < 0.01:
-            return 0.0
-        self.plans.append({"agent": crane.name, "t": round(float(crane.time), 1),
-                           "p": [np.round(p, 2).tolist() for p in legs]})
-        began = crane.time
-        duration = self.plant.move_crane(crane.name, goal, began)
-        for leg in legs[1:]:
-            delta = np.abs(leg - crane.position)
-            if delta[2] > 1e-6:
-                crane.time += move_time(delta[2], cfg["mast_speed_mps"], cfg["mast_accel_mps2"])
-            else:
-                crane.time += move_time(delta[:2].max(), cfg["bridge_speed_mps"], cfg["bridge_accel_mps2"])
-            crane.distance += float(np.linalg.norm(delta))
-            crane.position = leg.copy()
-            crane.key()
-        assert abs(crane.time - began - duration) < 0.1
-        crane.drive_time += duration
-        self.report_contacts()
-        return duration
-
     def sense_from_rover(self, rover):
         """One OS1 sweep: correct the rover's pose estimate, then add newly seen obstacles."""
         cfg, spec = self.cfg["rover"], self.cfg["rover_lidar"]
@@ -189,7 +136,6 @@ class Mission:
         points = remove_isolated(points, 0.5)
         self.grid.add(points)
         self.tall.add(points)
-        self.height.add(points)
 
     def lift(self, rover, z):
         """Raise or lower the rover's scanner."""
@@ -218,7 +164,7 @@ class Mission:
         points = np.array(points)
         if not len(points):
             return []
-        low = points[:, 2] < 2.4       # rovers, and crane heads lowered to rover height
+        low = points[:, 2] < 2.4       # obstacles at rover height
         return np.unique(np.round(points[low, :2], 1), axis=0)
 
     def drive(self, rover, goal_cell, others):
@@ -313,21 +259,7 @@ class Mission:
             angles = np.linspace(0, 2 * np.pi, 12, endpoint=False)
             rings = [centre + (radius + r) * np.stack([np.cos(angles), np.sin(angles)], 1) for r in (1.1, 1.8, 2.8)]
             floor = np.vstack([floor, *rings])
-        crane_cfg = self.cfg["crane"]
-        over = lattice(low - margin, high + margin, spacing * 1.4)
-        if diag < 8:
-            over = np.vstack([over, floor[::3], (low + high)[None] / 2])
-        over = over[(over[:, 0] >= crane_cfg["x_limits_m"][0]) & (over[:, 0] <= crane_cfg["x_limits_m"][1])
-                    & (over[:, 1] >= crane_cfg["y_limits_m"][0]) & (over[:, 1] <= crane_cfg["y_limits_m"][1])]
-        high_points = []
-        for xy in over:
-            top = self.height.under(xy, crane_cfg["mast_radius_m"] + 0.6)
-            floor_z = max(crane_cfg["lowest_scanner_z_m"], top + 0.9)
-            for extra in (0.0, 2.5, 7.0):
-                z = min(floor_z + extra, crane_cfg["retracted_scanner_z_m"])
-                if z >= floor_z - 1e-6:
-                    high_points.append((round(float(xy[0]), 2), round(float(xy[1]), 2), round(float(z), 1)))
-        return floor, np.array(sorted(set(high_points)))
+        return floor
 
     def exploration_points(self, surface):
         """A sparse set of floor stations so that hidden undersides get observed."""
@@ -344,35 +276,39 @@ class Mission:
     def run(self):
         started = time.perf_counter()
         cfg = self.cfg
-        cranes = [Agent("crane", i, (x, 0.0, cfg["crane"]["retracted_scanner_z_m"]))
-                  for i, x in enumerate((-34.0, 34.0))]
+        heads = [Agent("fixed", i, p) for i, p in enumerate(cfg["overhead_scanner"]["positions_m"])]
         rovers = [Agent("rover", i, (*cfg["rover"]["home_m"][i], cfg["rover"]["scanner_low_m"]))
                   for i in range(cfg["rover"]["count"])]
-        for agent in cranes + rovers:
+        for agent in heads + rovers:
             agent.key()
-        for crane in cranes:
-            self.plant.add_crane(crane.name, crane.position)
+        for head in heads:
+            self.roof[head.name] = self.world.roof_above(head.position)
+            self.plant.add_fixed(head.name, head.position, self.roof[head.name])
+            mount = cfg["overhead_mount"]
+            drop = (self.roof[head.name] - mount["clamp_height_m"]
+                    - head.position[2] - mount["plate_top_above_centre_m"])
+            low, high = mount["column_length_range_m"]
+            if not low <= drop <= high:
+                raise RuntimeError(f"{head.name}: needs a {drop:.2f} m column; the product adjusts {low} to {high} m")
         for rover in rovers:       # parked at surveyed home docks, facing the middle
             rover.yaw = float(np.arctan2(-rover.position[1], -rover.position[0]))
             rover.nav = Localiser(self.map, rover.position, rover.yaw)
             self.plant.add_rover(rover.name, rover.position, rover.yaw)
 
-        os1_points, survey_points, _ = self.discover(cranes)
-        seen = np.vstack([p for p in survey_points if len(p)]) if any(len(p) for p in survey_points) else os1_points
+        survey_points, views = self.discover(heads)
+        seen = np.vstack([p for p in survey_points if len(p)]) if any(len(p) for p in survey_points) else []
         if len(seen) < 20:
             raise RuntimeError("No object was found in the work volume.")
-        coarse = remove_isolated(seen[::max(1, len(seen) // 600_000)], 0.6)
-        os1_points = remove_isolated(os1_points, 0.6)
-        for p in survey_points:
-            self.cloud.add(p)
-        everything = np.vstack([coarse, os1_points])
+        coarse = remove_isolated(seen[::max(1, len(seen) // 600_000)], 0.6, 12)     # floor noise comes in small clumps
+        for p, view in zip(survey_points, views):
+            self.cloud.add(p, view)
+        everything = coarse
         extent = float(np.max(np.percentile(everything, 99.9, axis=0) - np.percentile(everything, 0.1, axis=0)))
         surface = SurfaceMap(voxel=float(np.clip(extent / 250, 0.03, 0.25)))
         surface.add(coarse, np.array([0, 0, 18.0]))
         self.grid.add(everything)
         self.tall.add(everything)
-        self.height.add(everything)
-        discovery_time = max(a.time for a in cranes)
+        discovery_time = max(a.time for a in heads)
         self.log(f"Object located: extent about {extent:.1f} m, {len(surface.points):,} surface cells, "
                  f"t={discovery_time:.0f}s")
         self.discovery_time = discovery_time
@@ -383,16 +319,16 @@ class Mission:
 
         planner = Planner(surface, cfg, seed=self.args.seed)
         explore = list(self.exploration_points(surface))
-        floor, overhead = self.candidates(planner)
+        floor = self.candidates(planner)
         used = set()
         map_size = len(surface.points)
         since_refresh = 0
         while len(planner.done) < self.args.max_stations:
-            active = [a for a in rovers + cranes if a.active]
+            active = [a for a in rovers + heads if a.active]
             if not active:
                 break
             agent = min(active, key=lambda a: a.time)
-            choice = self.pick(agent, planner, floor, overhead, explore, used, rovers, cranes)
+            choice = self.pick(agent, planner, floor, explore, used, rovers, heads)
             if choice is None:
                 agent.active = False
                 continue
@@ -400,7 +336,7 @@ class Mission:
             before = agent.time
             self.plant.mark(agent.name, before)          # it was waiting until now
             if agent.kind == "rover":
-                others = self.reserved(agent, rovers + cranes)
+                others = self.reserved(agent, rovers + heads)
                 cell = self.grid.index(goal[:2])
                 self.lift(agent, cfg["rover"]["scanner_low_m"])
                 if not self.drive(agent, cell, others):
@@ -410,7 +346,6 @@ class Mission:
                 self.lift(agent, float(goal[2]))
                 self.plant.park(agent.name, agent.position)
             else:
-                self.move_crane(agent, goal)
                 self.plant.park(agent.name)
             travel = agent.time - before
             used.add((agent.kind, tuple(np.round(goal, 1))))
@@ -433,12 +368,11 @@ class Mission:
                 points = (local @ pose[1].T.astype(np.float32) + pose[0].astype(np.float32))
                 points = points[points[:, 2] > 0.006]
                 returns += len(points)
-                self.cloud.add(points)
+                self.cloud.add(points, pose[0])
                 fresh.append(points[::211].astype(float))
             if fresh:
                 fresh = np.vstack(fresh)
                 surface.add(fresh, pose[0])
-                self.height.add(fresh)
                 self.grid.add(fresh)
                 self.tall.add(fresh)
             planner.commit(pose[0], divisor)
@@ -450,17 +384,17 @@ class Mission:
             if grown > 0.04 * map_size or (since_refresh >= 8 and grown > 0):
                 planner.refresh()
                 map_size, since_refresh = len(surface.points), 0
-                floor, overhead = self.candidates(planner)
+                floor = self.candidates(planner)
             self.log(f"[{len(planner.done):3d}] {agent.name:7s} t={agent.time:6.0f}s 1/{divisor} "
                      f"returns={returns/1e6:5.1f}M fit={pose[2]*1000:.2f}mm "
                      f"est.coverage={100*planner.covered_estimate():.1f}%")
         planner.refresh()
-        return self.finish(rovers, cranes, planner, discovery_time, extent, started)
+        return self.finish(rovers, heads, planner, discovery_time, extent, started)
 
-    def pick(self, agent, planner, floor, overhead, explore, used, rovers, cranes):
+    def pick(self, agent, planner, floor, explore, used, rovers, heads):
         cfg = self.cfg
         if agent.kind == "rover":
-            others = self.reserved(agent, rovers + cranes)
+            others = self.reserved(agent, rovers + heads)
             blocked = self.grid.blocked(others)
             start = self.grid.index(agent.position[:2])
             blocked[start[0], start[1]] = False
@@ -485,29 +419,11 @@ class Mission:
                         return np.array([*(xy + off), z]), max(divisor, 4), gain, "explore"
             options = [(np.array([*xy, z]), reach(xy) / cfg["rover"]["speed_mps"])
                        for xy in floor if np.isfinite(reach(xy)) for z in heights(xy)]
-        else:
-            other = cranes[1 - agent.index]
-            gap = cfg["crane"]["min_bridge_gap_m"]
-            options = []
-            track = np.asarray(other.track, float)
-            later = track[track[:, 0] > agent.time - 2.0, 1]
-            xs = np.append(later, [np.interp(agent.time, track[:, 0], track[:, 1]), other.position[0]])
-            floor_taken = self.reserved(agent, rovers)
-            for goal in overhead:
-                if agent.index == 0 and goal[0] > xs.min() - gap:
-                    continue
-                if agent.index == 1 and goal[0] < xs.max() + gap:
-                    continue
-                if goal[2] < 2.4 and len(floor_taken) and np.min(np.linalg.norm(floor_taken - goal[:2], axis=1)) < 1.6:
-                    continue
-                if goal[2] < self.height.under(goal[:2], cfg["crane"]["mast_radius_m"] + 0.5) + 0.7:
-                    continue
-                c = cfg["crane"]
-                d = np.abs(goal - agent.position)
-                travel = move_time(max(d[0], d[1]), c["bridge_speed_mps"], c["bridge_accel_mps2"])
-                for z in (agent.position[2], goal[2]):
-                    travel += move_time(c["retracted_scanner_z_m"] - z, c["mast_speed_mps"], c["mast_accel_mps2"])
-                options.append((goal, travel))
+        else:       # a fixed scanner: one viewpoint, used once if it still adds enough
+            if (agent.kind, tuple(np.round(agent.position, 1))) in used:
+                return None
+            gain, divisor = planner.evaluate(agent.position, cfg["overhead_scanner"]["resolution_divisors"])
+            return (agent.position.copy(), divisor, gain, "overhead") if gain >= self.args.min_gain else None
         options = [o for o in options if (agent.kind, tuple(np.round(o[0], 1))) not in used]
         if not options:
             return None
@@ -529,11 +445,11 @@ class Mission:
         return best[1], best[2], best[3], "coverage"
 
     # ---- outputs ----------------------------------------------------------
-    def finish(self, rovers, cranes, planner, discovery_time, extent, started):
+    def finish(self, rovers, heads, planner, discovery_time, extent, started):
         out = Path(self.args.output)
         out.parent.mkdir(parents=True, exist_ok=True)
         count = self.cloud.write_ply(out)
-        agents = rovers + cranes
+        agents = rovers + heads
         makespan = max(a.time for a in agents)
         self.report_contacts()
         robots = self.plant.robots.values()
@@ -543,11 +459,17 @@ class Mission:
         rover_cfg, scanner = self.cfg["rover"], self.cfg["scanner"]
         batteries = {}
         for a in agents:
-            entry = {"scanner_battery_used_fraction": round(a.time / 3600 / scanner["battery_hours"], 3),
-                     "scanner_battery_swaps": int(a.time // (scanner["battery_hours"] * 3600))}
-            if a.kind == "rover":
-                entry["rover_battery_used_fraction"] = round(a.time / 3600 / rover_cfg["battery_hours"], 3)
-            batteries[a.name] = entry
+            if a.kind == "fixed":
+                batteries[a.name] = {"scanner_power": "mains"}
+                continue
+            used_h = a.time / 3600
+            batteries[a.name] = {
+                "scanner_battery_used_fraction": round(used_h / scanner["battery_hours"], 3),
+                "scanner_recharge_after_run_h": round(used_h / scanner["battery_hours"] * scanner["charge_hours"], 2),
+                "rover_battery_used_fraction": round(used_h / rover_cfg["battery_hours"], 3),
+                "rover_recharge_after_run_h": round(used_h / rover_cfg["battery_hours"] * rover_cfg["charge_hours"], 2)}
+            if used_h > min(scanner["battery_hours"], rover_cfg["battery_hours"]):
+                raise RuntimeError(f"{a.name}: mission is longer than its battery life")
         fits = [s["target_fit_rms_mm"] for s in self.stations]
         report = {
             "seed": self.args.seed,
@@ -561,7 +483,7 @@ class Mission:
             "planner_coverage_estimate_of_observed_surface_percent": round(100 * planner.covered_estimate(), 1),
             "planner_note": "Self-estimate from the pipeline's own map; NOT the judges' 3 mm score.",
             "target_fit_rms_mm_median": round(float(np.median(fits)), 3) if fits else None,
-            "perception_sensor_count": self.cfg["fixed_lidar"]["count"] + 2 * len(rovers) + len(cranes),
+            "perception_sensor_count": 2 * len(rovers) + len(heads),
             "collisions": self.plant.collisions,
             "navigation_error_at_stops_m": {       # simulator-side check of the drive-time localiser
                 "median": round(float(np.median(self.plant.errors)), 3) if self.plant.errors else None,

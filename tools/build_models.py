@@ -4,7 +4,8 @@ Husky A300 and Ouster OS1 meshes come from github.com/clearpathrobotics
 (clearpath_common, BSD-3-Clause); the Ewellix lift column links from
 clearpathrobotics/ewellix_lift_common (BSD-3-Clause). No public CAD exists for
 the FARO Focus, so it is modelled here from its datasheet dimensions
-(230 x 183 x 103 mm). The cranes are custom equipment and are modelled here.
+(230 x 183 x 103 mm). The overhead mounts are modelled here: the column from its published pipe size
+and length, the beam clamp approximately (no dimension drawing was found) and the custom scanner plate.
 
     python tools/build_models.py <clearpath_common> <ewellix_lift_common>
 """
@@ -105,23 +106,6 @@ def join(*parts):
     return trimesh.util.concatenate(list(parts))
 
 
-def ibeam(length, height, width, axis, centre, web=0.02, flange=0.035, ribs=3.0):
-    """Rolled I-section with web stiffeners, running along x or y."""
-    def size(along, across, up):
-        return (along, across, up) if axis == "x" else (across, along, up)
-
-    def at(along, up):
-        offset = (along, 0, up) if axis == "x" else (0, along, up)
-        return np.array(centre) + offset
-
-    parts = [box(size(length, width, flange), at(0, height / 2 - flange / 2)),
-             box(size(length, width, flange), at(0, -height / 2 + flange / 2)),
-             box(size(length, web, height - 2 * flange), at(0, 0))]
-    for a in np.arange(-length / 2 + 0.2, length / 2, ribs):
-        parts.append(box(size(0.015, width * 0.8, height - 2 * flange), at(a, 0)))
-    return join(*parts)
-
-
 # ---- FARO Focus Premium: fixed foot, turning head, spinning mirror. Origin at the mirror centre.
 save(join(cylinder(0.050, 0.012, (0, 0, -0.119)), cylinder(0.032, 0.014, (0, 0, -0.108), sections=6),
           cylinder(0.042, 0.006, (0, 0, -0.103))), "faro_focus/foot.stl")
@@ -158,29 +142,14 @@ save(join(box((0.14, 0.14, 0.008), (0, 0, 0.004)), box((0.12, 0.12, 0.008), (0, 
 save(join(box((0.11, 0.11, 0.008), (0, 0, -0.004)), box((0.012, 0.10, 0.135), (-0.035, 0, -0.0755)),
           box((0.012, 0.10, 0.135), (0.035, 0, -0.0755)), box((0.082, 0.10, 0.008), (0, 0, -0.139))),
      "brackets/lidar_post.stl")                                    # origin on the top plate
-save(join(box((0.012, 0.22, 0.26), (0.394, 0, -0.08)), box((0.40, 0.08, 0.012), (0.19, 0, -0.030)),
-          box((0.14, 0.14, 0.008), (0, 0, -0.027)),
-          box((0.42, 0.012, 0.02), (0.19, 0, -0.10)).apply_transform(
-              trimesh.transformations.rotation_matrix(-0.34, [0, 1, 0], [0.19, 0, -0.10]))),
-     "brackets/wall_arm.stl")                                      # origin under a fixed lidar, wall at +x 0.4
 
-# ---- underslung bridge crane (z = 0 is the bridge height, 18.6 m) -------------
-save(ibeam(67.0, 0.60, 0.40, "y", (0, 0, 0), web=0.04, flange=0.045), "crane/girder.stl")
-save(join(ibeam(2.0, 0.34, 0.30, "x", (0, 0, 0.17)),
-          *[box((0.14, 0.05, 0.34), (x, s * 0.17, 0.42)) for x in (-0.8, 0.8) for s in (-1, 1)]),
-     "crane/end_truck.stl")
-save(join(cylinder(0.11, 0.07, (0, 0, 0), "y"), cylinder(0.135, 0.012, (0, -0.04, 0), "y"),
-          cylinder(0.03, 0.14, (0, 0, 0), "y", 12)), "crane/wheel.stl")
-save(join(box((0.80, 0.05, 0.62), (0, 0.27, -0.33)), box((0.80, 0.05, 0.62), (0, -0.27, -0.33)),   # side plates
-          box((0.80, 0.60, 0.06), (0, 0, -0.62)),
-          *[cylinder(0.08, 0.06, (x, y, -0.26), "y") for x in (-0.30, 0.30) for y in (-0.22, 0.22)],
-          cylinder(0.20, 0.34, (-0.14, 0, -0.50), "y"),             # chain magazine
-          rounded((0.24, 0.30, 0.20), (0.24, 0, -0.49), 0.03),     # hoist gearbox
-          cylinder(0.07, 0.22, (0.24, 0.24, -0.49), "y"),          # motor
-          box((0.44, 0.34, 0.10), (0, 0, -0.70))), "crane/trolley.stl")
-save(join(*[box((0.05, 0.015, 0.186), (x, y, 0)) for x in (-0.13, 0.13) for y in (-0.10, 0.10)],   # link plates
-          *[cylinder(0.022, 0.29, (x, 0, 0.07), "y", 12) for x in (-0.13, 0.13)],                    # pins
-          *[box((0.05, 0.20, 0.09), (x, 0, -0.02)) for x in (-0.13, 0.13)],                          # rollers/teeth
-          box((0.22, 0.05, 0.05), (0, 0, -0.02))), "crane/chain_link.stl")                           # interlock
-save(join(box((0.34, 0.26, 0.012), (0, 0, 0.008)), cylinder(0.05, 0.03, (0, 0, -0.01))), "crane/mast_flange.stl")
-save(ibeam(77.0, 0.30, 0.20, "x", (0, 0, 0), ribs=11.0), "crane/runway.stl")
+# ---- overhead mount (origin of each part: its lower face, on the column axis) -------------
+# Chief CMS0810 column, 1.5 in NPT (48.3 mm) pipe, drawn 1 m long and scaled to each drop
+save(cylinder(0.0242, 1.0, (0, 0, 0.5), "z"), "overhead_mount/column.stl")
+# Chief CMA360 I-beam clamp: two jaws on a carrier plate (approximate shape)
+save(join(box((0.30, 0.16, 0.012), (0, 0, 0.040)), cylinder(0.035, 0.040, (0, 0, 0.020), "z"),
+          *[box((0.030, 0.16, 0.060), (x, 0, 0.070)) for x in (-0.11, 0.11)],
+          *[box((0.050, 0.16, 0.012), (x, 0, 0.094)) for x in (-0.085, 0.085)]), "overhead_mount/clamp.stl")
+# custom plate to the scanner's 3/8-16 thread and four M5 holes, with a 1.5 in NPT collar
+save(join(box((0.16, 0.12, 0.012), (0, 0, 0.006)), cylinder(0.034, 0.045, (0, 0, 0.0345), "z")),
+     "overhead_mount/plate.stl")

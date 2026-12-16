@@ -1,4 +1,4 @@
-"""Rover grid planner and crane clearance checks, from the pipeline's own map."""
+"""Rover grid planner, from the pipeline's own map."""
 
 import heapq
 
@@ -79,28 +79,6 @@ def trace(parent, shape, goal):
         path.append((node // ny, node % ny))
         node = parent[node]
     return path[::-1]
-
-
-class HeightMap:
-    """Highest observed point per cell, used to keep the crane mast clear."""
-
-    def __init__(self, bounds):
-        self.origin = bounds[0, :2]
-        self.shape = tuple(np.ceil((bounds[1, :2] - bounds[0, :2]) / CELL).astype(int))
-        self.top = np.zeros(self.shape)
-
-    def add(self, points):
-        if len(points):
-            i = np.floor((points[:, :2] - self.origin) / CELL).astype(int)
-            ok = np.all((i >= 0) & (i < self.shape), axis=1)
-            np.maximum.at(self.top, (i[ok, 0], i[ok, 1]), points[ok, 2])
-
-    def under(self, xy, radius):
-        i = np.floor((np.asarray(xy) - self.origin) / CELL).astype(int)
-        r = int(np.ceil(radius / CELL))
-        x0, y0 = np.maximum(i - r, 0)
-        patch = self.top[x0:i[0] + r + 1, y0:i[1] + r + 1]
-        return float(patch.max()) if patch.size else 0.0
 
 
 def clear_line(grid, origin, a, b):
