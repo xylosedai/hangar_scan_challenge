@@ -21,6 +21,7 @@ from pipeline.navigation import CELL, FloorGrid, HeightMap, distances_from, trac
 from pipeline.planner import Planner, lattice
 from pipeline.resection import resect
 from simulation.lidar import look_at_lidar_rotation
+from simulation.robot_contacts import find_robot_contacts
 from simulation.robots import RoverBody, CraneBody
 from simulation.world import World
 
@@ -197,6 +198,26 @@ class Mission:
         rover.position[2] = z
         rover.key()
 
+    def reserved(self, mover, agents):
+        """Floor positions other robots occupy from the mover's current time onwards."""
+        points = []
+        for other in agents:
+            if other is mover or not other.track:
+                continue
+            k = np.asarray(other.track, float)
+            since = mover.time - 2.0
+            times = np.concatenate([[since], k[k[:, 0] > since, 0]])
+            path = np.stack([np.interp(times, k[:, 0], k[:, i]) for i in (1, 2, 3)], 1)
+            for a, b in zip(path[:-1], path[1:]):
+                steps = max(int(np.linalg.norm(b[:2] - a[:2]) / 0.3), 1)
+                points.extend(a + (b - a) * np.linspace(0, 1, steps + 1)[:, None])
+            points.append(path[-1])
+        points = np.array(points)
+        if not len(points):
+            return []
+        low = points[:, 2] < 2.4       # rovers, and crane heads lowered to rover height
+        return np.unique(np.round(points[low, :2], 1), axis=0)
+
     def drive(self, rover, goal_cell, others):
         """Follow a planned path, sensing on the way and replanning when blocked."""
         cfg = self.cfg["rover"]
@@ -333,7 +354,7 @@ class Mission:
             goal, divisor, gain, phase = choice
             before = agent.time
             if agent.kind == "rover":
-                others = [r.position[:2] for r in rovers if r is not agent]
+                others = self.reserved(agent, rovers + cranes)
                 cell = self.grid.index(goal[:2])
                 self.lift(agent, cfg["rover"]["scanner_low_m"])
                 if not self.drive(agent, cell, others):
@@ -393,7 +414,7 @@ class Mission:
     def pick(self, agent, planner, floor, overhead, explore, used, rovers, cranes):
         cfg = self.cfg
         if agent.kind == "rover":
-            others = [r.position[:2] for r in rovers if r is not agent]
+            others = self.reserved(agent, rovers + cranes)
             blocked = self.grid.blocked(others)
             start = self.grid.index(agent.position[:2])
             blocked[start[0], start[1]] = False
@@ -422,12 +443,16 @@ class Mission:
             other = cranes[1 - agent.index]
             gap = cfg["crane"]["min_bridge_gap_m"]
             options = []
+            track = np.asarray(other.track, float)
+            later = track[track[:, 0] > agent.time - 2.0, 1]
+            xs = np.append(later, [np.interp(agent.time, track[:, 0], track[:, 1]), other.position[0]])
+            floor_taken = self.reserved(agent, rovers)
             for goal in overhead:
-                if agent.index == 0 and goal[0] > other.position[0] - gap:
+                if agent.index == 0 and goal[0] > xs.min() - gap:
                     continue
-                if agent.index == 1 and goal[0] < other.position[0] + gap:
+                if agent.index == 1 and goal[0] < xs.max() + gap:
                     continue
-                if goal[2] < 2.4 and any(np.linalg.norm(goal[:2] - r.position[:2]) < 1.6 for r in rovers):
+                if goal[2] < 2.4 and len(floor_taken) and np.min(np.linalg.norm(floor_taken - goal[:2], axis=1)) < 1.6:
                     continue
                 if goal[2] < self.height.under(goal[:2], cfg["crane"]["mast_radius_m"] + 0.5) + 0.7:
                     continue
@@ -467,6 +492,9 @@ class Mission:
         count = self.cloud.write_ply(out)
         agents = rovers + cranes
         makespan = max(a.time for a in agents)
+        for contact in find_robot_contacts([(a.name, a.kind, a.track) for a in agents], self.cfg):
+            self.collisions.append(contact)
+            self.log(f"COLLISION {contact['robot']} with {contact['with']} at t={contact['time_s']:.0f}s")
         rover_cfg, scanner = self.cfg["rover"], self.cfg["scanner"]
         batteries = {}
         for a in agents:

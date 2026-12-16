@@ -51,3 +51,12 @@ def test_pipeline_never_imports_the_truth_side():
     for source in (ROOT / "pipeline").glob("*.py"):
         text = source.read_text()
         assert "simulation.world" not in text and "ground_truth" not in text, source.name
+
+
+def test_two_rovers_crossing_are_reported():
+    from simulation.robot_contacts import find_robot_contacts
+    a = [[0, 0, 0, 0.85, 0], [10, 10, 0, 0.85, 0]]
+    b = [[0, 10, 0, 0.85, np.pi], [10, 0, 0, 0.85, np.pi]]
+    apart = [[0, 0, 5, 0.85, 0], [10, 10, 5, 0.85, 0]]
+    assert find_robot_contacts([("rover1", "rover", a), ("rover2", "rover", b)], CONFIG)
+    assert not find_robot_contacts([("rover1", "rover", a), ("rover2", "rover", apart)], CONFIG)

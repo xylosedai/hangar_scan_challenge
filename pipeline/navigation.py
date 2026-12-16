@@ -6,6 +6,7 @@ import numpy as np
 from scipy import ndimage
 
 CELL = 0.25
+ROBOT_SEPARATION = 1.45      # centre to centre, rover footprint diagonal plus margin
 
 
 class FloorGrid:
@@ -37,11 +38,11 @@ class FloorGrid:
     def blocked(self, others=()):
         distance = ndimage.distance_transform_edt(~self.raw) * CELL
         grid = distance < self.radius
-        for xy in others:
-            ij = self.index(xy)
-            r = int(np.ceil(2 * self.radius / CELL))
-            x0, y0 = np.maximum(ij - r, 0)
-            grid[x0:ij[0] + r + 1, y0:ij[1] + r + 1] = True
+        if len(others):      # keep clear of where other robots are, or are about to be
+            taken = np.zeros(self.shape, bool)
+            i = self.index(np.asarray(others))
+            taken[i[:, 0], i[:, 1]] = True
+            grid |= ndimage.distance_transform_edt(~taken) * CELL < ROBOT_SEPARATION
         return grid
 
 

@@ -103,8 +103,9 @@ p("All platforms register to the same surveyed target frame, so no cloud-to-clou
 h("Motion, collisions, time and energy")
 p("Rovers drive with the lift lowered and raise it only where the sensed map shows headroom. They plan with Dijkstra search on a 0.25 m grid built from the hangar mesh and sensed points, replanning when the "
   "lidar finds an obstruction. Crane trolleys travel with the mast retracted and descend only over columns whose "
-  "observed height leaves clearance. Robot surfaces are checked against the true object and hangar meshes along every "
-  "move; contacts are logged and shown in the replay. Mission time sums drive, crane and scan times per platform. "
+  "observed height leaves clearance. Each robot reserves its upcoming path so others plan around it. Robot surfaces "
+  "are checked against the true object and hangar meshes along every move, and robots against each other over the "
+  "whole timeline; contacts are logged and shown in the replay. Mission time sums drive, crane and scan times per platform. "
   "Battery use is reported per platform (scanner about 4 h per pack, rover about 16 h).")
 h("Sensor models")
 p("FARO: published ranging noise inflated 1.5 times, +/-1 mm range bias per station, 19 arcsec angular noise, 60 degree "
@@ -115,7 +116,7 @@ rows = [["Test object", "3 mm coverage", "RMS error", "Stations", "Mission time"
 for r in results["runs"]:
     rows.append([r["name"], f'{r["coverage"]:.1f} %', f'{r["rms"]:.2f} mm', str(r["stations"]),
                  f'{r["minutes"]:.1f} min', str(r["collisions"])])
-t = Table(rows, colWidths=[260, 80, 70, 55, 80, 60])
+t = Table(rows, colWidths=[260, 80, 70, 55, 80, 60], repeatRows=1)
 t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.4, colors.grey), ("FONT", (0, 0), (-1, 0), "Helvetica-Bold", 8),
                        ("FONT", (0, 1), (-1, -1), "Helvetica", 8)]))
 story.append(t)
