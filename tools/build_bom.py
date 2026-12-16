@@ -74,8 +74,8 @@ SECTIONS = [
     ]),
     ("Roof system", [
         ("Roof scanner", "FARO", "Focus Premium", 8, 52500, pm15(52500), "distributor", FARO,
-         "<b>Justification:</b> These see the upper surfaces with nothing moving overhead. On the 787 sample, our test "
-         "with rovers only covered 67 %; with eight roof scanners the system covers 92 %. Six instead of eight would "
+         "<b>Justification:</b> These see the upper surfaces with nothing moving overhead. On the 787 sample, a design test "
+         "at 4 mm point spacing covered 67 % with rovers only and 92 % with eight roof scanners added. Six instead of eight would "
          "save about $113,000 and lose 1 to 3 points of coverage."),
         ("Roof beam clamp", "Chief", "CMA360 I-beam clamp", 8, 318.40, pm15(318.40), "distributor", CLAMP,
          "Rated 113 kg. The beam and flange width at each point need a site survey."),
@@ -228,7 +228,7 @@ p("No simulator ground truth is used. At every stop the scanner measures checker
   "Roof scanners are placed within a few centimetres of plan in the simulator; their true pose is solved from targets.")
 h("Registration and merging")
 p("All platforms register to the same surveyed target frame, so no cloud-to-cloud ICP is needed. Returns are "
-  "transformed with the estimated pose and merged one measured point per 4 mm voxel, preferring the point taken from "
+  "transformed with the estimated pose and merged one measured point per 2 mm voxel, preferring the point taken from "
   "the shortest range. Points are never moved, averaged or generated. Tiles stream to disk, so memory stays bounded.")
 h("Motion, collisions, time and energy")
 p("Every actuator follows a trapezoidal profile. Rover: 1.0 m/s (rated 2.0), 0.5 m/s2, turning on the spot at "
@@ -265,9 +265,11 @@ story.append(t)
 p("Faces resting on the floor cannot be seen and count against coverage.")
 h("Limitations")
 p("Simulation only. Not modelled: scanners or lidars blocked by other robots or mounts, column sway, the existing "
-  "crane at other positions, mixed-pixel noise at edges, reflective or dark surfaces, and target damage or dirt. The "
+  "crane at other positions, mixed-pixel noise at edges, reflective or dark surfaces, target damage or dirt, and "
+  "finding the targets in scan data (modelled as measurement noise on known targets). The "
   "main open risks are the roof steel at the mounting points, column stiffness, and FARO's confirmation of remote "
-  "power and triggering (FARO has discontinued its older scanner SDK).")
+  "power and triggering (FARO has discontinued its older scanner SDK). Full-quality output is large: about 5.8 GB for "
+  "the 787.")
 h("Models in the 3D replay")
 p("The replay builds each robot from a URDF file (assets/urdf) with its links and joints, and names each product on screen.")
 p("Husky A300, Ouster OS1 and Ewellix lift links are the manufacturers' or Clearpath's published meshes (BSD-3-Clause). "

@@ -531,7 +531,7 @@ def parse(argv=None):
     ap.add_argument("--config", default=str(ROOT / "config/system.yaml"))
     ap.add_argument("--output", default="output/scan.ply")
     ap.add_argument("--seed", type=int, default=42, help="Object placement and noise")
-    ap.add_argument("--voxel", type=float, default=0.004, help="Merged point spacing (m)")
+    ap.add_argument("--voxel", type=float, default=0.002, help="Merged point spacing (m)")
     ap.add_argument("--max-stations", type=int, default=140)
     ap.add_argument("--min-gain", type=float, default=0.0025,
                     help="Stop when a station would add less than this fraction of the surface")
