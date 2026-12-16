@@ -5,6 +5,7 @@ WORKDIR /home/app/scan
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY --chown=app . .
+RUN chown app:app /home/app/scan
 USER app
 ENV GRADIO_SERVER_PORT=7860
 EXPOSE 7860
