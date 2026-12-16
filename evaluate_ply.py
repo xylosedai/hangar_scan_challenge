@@ -29,14 +29,15 @@ def read_ply(path):
 
 def score(object_mesh, points, samples=200_000, seed=7, chunk=4_000_000):
     surface, _ = trimesh.sample.sample_surface(object_mesh, samples, seed=seed)
-    tree = cKDTree(surface)
-    covered = {0.003: np.zeros(samples, bool), 0.010: np.zeros(samples, bool),
-               0.100: np.zeros(samples, bool)}
+    covered3 = np.zeros(samples, bool)
     for start in range(0, len(points), chunk):
         part = np.asarray(points[start:start + chunk], float)
-        for tolerance in (0.003,):
-            d, i = tree.query(part, k=1, distance_upper_bound=tolerance, workers=-1)
-            covered[tolerance][i[np.isfinite(d)]] = True
+        near = np.all((surface >= part.min(0) - 0.003) & (surface <= part.max(0) + 0.003), axis=1)
+        todo = np.flatnonzero(near & ~covered3)
+        if len(todo):   # is any point of this chunk within 3 mm of each sample?
+            d, _ = cKDTree(part).query(surface[todo], k=1, distance_upper_bound=0.003, workers=-1)
+            covered3[todo[np.isfinite(d)]] = True
+    covered = {0.003: covered3}
     cloud_tree_step = max(1, len(points) // 8_000_000)
     thinned = np.asarray(points[::cloud_tree_step], float)
     nearest, _ = cKDTree(thinned).query(surface, k=1, workers=-1)

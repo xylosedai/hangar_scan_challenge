@@ -9,6 +9,7 @@ import numpy as np
 import open3d as o3d
 import trimesh
 
+from pipeline.mesh_utils import split_long_triangles
 from simulation.staging import stage_object_on_hangar_floor
 
 
@@ -45,7 +46,8 @@ class World:
                 raise ValueError(f"The {name} STL is not a non-empty triangle mesh.")
         obj, _ = stage_object_on_hangar_floor(obj, hangar, np.random.default_rng(seed))
         self._object, self._hangar = obj, hangar
-        self._object_scene, self._hangar_scene = ray_scene(obj), ray_scene(hangar)
+        self._object_scene = ray_scene(split_long_triangles(obj, 1.0))
+        self._hangar_scene = ray_scene(split_long_triangles(hangar))
         self.targets_true = self._place_targets()
 
     # ---- hangar installation ---------------------------------------------

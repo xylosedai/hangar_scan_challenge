@@ -5,6 +5,8 @@ import open3d as o3d
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
+from pipeline.mesh_utils import split_long_triangles
+
 
 
 def voxel_keys(points, size):
@@ -25,6 +27,7 @@ class HangarMap:
 
     def __init__(self, mesh):
         self.bounds = np.asarray(mesh.bounds, float)
+        mesh = split_long_triangles(mesh)
         self.scene = o3d.t.geometry.RaycastingScene()
         self.scene.add_triangles(
             o3d.core.Tensor(np.asarray(mesh.vertices, np.float32)),

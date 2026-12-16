@@ -110,7 +110,7 @@ class Mission:
         survey_points, views = [], []
         xl, yl = self.cfg["crane"]["x_limits_m"], self.cfg["crane"]["y_limits_m"]
         z = self.cfg["crane"]["retracted_scanner_z_m"]
-        plan = [(0, -26), (0, -2), (1, 6), (1, 28)]
+        plan = [(0, -18), (1, 18)]
         for bridge, x in plan:
             for y in (yl[0] / 2, yl[1] / 2):
                 crane = cranes[bridge]
