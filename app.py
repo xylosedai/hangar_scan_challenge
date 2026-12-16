@@ -19,10 +19,11 @@ import gradio as gr
 ROOT = Path(__file__).resolve().parent
 RUNS = ROOT / "app_runs"
 RUNS.mkdir(exist_ok=True)
-KEEP_RUNS = 6
+gr.set_static_paths(paths=[RUNS])
+KEEP_RUNS = 3              # a full-quality point cloud is several GB
 ONE_AT_A_TIME = threading.Lock()
 QUALITY = {
-    "Full (scoring quality)": ["--voxel", "0.004", "--max-stations", "80"],
+    "Full (scoring quality)": ["--voxel", "0.002", "--max-stations", "80"],
     "Quick preview": ["--voxel", "0.010", "--max-stations", "24"],
 }
 
@@ -53,7 +54,7 @@ def results(run_id):
     out = RUNS / run_id
     if not run_id.isalnum() or not out.is_dir():
         return None, None, None, "No run with that ID.", ""
-    log = (out / "live.log").read_text() if (out / "live.log").exists() else "Waiting for the previous run to finish"
+    log = ((out / "live.log").read_text() if (out / "live.log").exists() else "") or "Waiting for an earlier run to finish"
     tail = "\n".join(log.splitlines()[-18:])
     if not (out / "exit_code").exists():
         return None, None, None, tail, gr.skip()

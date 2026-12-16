@@ -1,0 +1,50 @@
+<?xml version="1.0"?>
+<robot name="faro_focus_roof_scanner">
+  <link name="base_link">
+  </link>
+  <link name="faro_focus_premium_foot">
+    <visual><geometry><mesh filename="../models/faro_focus/foot.stl"/></geometry><material name="c30353c"><color rgba="0.1882 0.2078 0.2353 1"/></material></visual>
+  </link>
+  <joint name="faro_mount" type="fixed">
+    <parent link="base_link"/><child link="faro_focus_premium_foot"/>
+    <origin xyz="0 0 0" rpy="3.142 0 0"/>
+  </joint>
+  <link name="faro_focus_premium_head">
+    <visual><geometry><mesh filename="../models/faro_focus/head.stl"/></geometry><material name="cd9dde2"><color rgba="0.851 0.8667 0.8863 1"/></material></visual>
+    <visual><geometry><mesh filename="../models/faro_focus/glass.stl"/></geometry><material name="c15202c"><color rgba="0.08235 0.1255 0.1725 1"/></material></visual>
+  </link>
+  <joint name="faro_head" type="continuous">
+    <parent link="faro_focus_premium_foot"/><child link="faro_focus_premium_head"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+  </joint>
+  <link name="faro_focus_premium_mirror">
+    <visual><geometry><mesh filename="../models/faro_focus/mirror.stl"/></geometry><material name="c9fc4e8"><color rgba="0.6235 0.7686 0.9098 1"/></material></visual>
+  </link>
+  <joint name="faro_mirror" type="continuous">
+    <parent link="faro_focus_premium_head"/><child link="faro_focus_premium_mirror"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+  <link name="custom_scanner_plate">
+    <visual><geometry><mesh filename="../models/overhead_mount/plate.stl"/></geometry><material name="c59626e"><color rgba="0.349 0.3843 0.4314 1"/></material></visual>
+  </link>
+  <joint name="plate_mount" type="fixed">
+    <parent link="base_link"/><child link="custom_scanner_plate"/>
+    <origin xyz="0 0 0.125" rpy="0 0 0"/>
+  </joint>
+  <link name="chief_cms0810_column">
+    <visual><geometry><mesh filename="../models/overhead_mount/column.stl" scale="1 1 2.793"/></geometry><material name="cb8c0ca"><color rgba="0.7216 0.7529 0.7922 1"/></material></visual>
+  </link>
+  <joint name="column_mount" type="fixed">
+    <parent link="base_link"/><child link="chief_cms0810_column"/>
+    <origin xyz="0 0 0.137" rpy="0 0 0"/>
+  </joint>
+  <link name="chief_cma360_clamp">
+    <visual><geometry><mesh filename="../models/overhead_mount/clamp.stl"/></geometry><material name="c30353c"><color rgba="0.1882 0.2078 0.2353 1"/></material></visual>
+  </link>
+  <joint name="clamp_mount" type="fixed">
+    <parent link="base_link"/><child link="chief_cma360_clamp"/>
+    <origin xyz="0 0 2.9" rpy="0 0 0"/>
+  </joint>
+</robot>

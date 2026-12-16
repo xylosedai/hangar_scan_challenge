@@ -1,0 +1,122 @@
+<?xml version="1.0"?>
+<robot name="husky_a300_scan_rover">
+  <link name="base_link">
+  </link>
+  <link name="husky_a300_chassis">
+    <visual><geometry><mesh filename="../models/husky_a300/chassis.stl"/></geometry><material name="ce8b21f"><color rgba="0.9098 0.698 0.1216 1"/></material></visual>
+  </link>
+  <joint name="chassis_mount" type="fixed">
+    <parent link="base_link"/><child link="husky_a300_chassis"/>
+    <origin xyz="0.1 0 0.165" rpy="0 0 0"/>
+  </joint>
+  <link name="husky_a300_rear_left_wheel">
+    <visual><geometry><mesh filename="../models/husky_a300/wheel_left.stl"/></geometry><material name="c23262b"><color rgba="0.1373 0.149 0.1686 1"/></material></visual>
+  </link>
+  <joint name="rear_left_wheel" type="continuous">
+    <parent link="husky_a300_chassis"/><child link="husky_a300_rear_left_wheel"/>
+    <origin xyz="-0.256 0.281 0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+  <link name="husky_a300_rear_right_wheel">
+    <visual><geometry><mesh filename="../models/husky_a300/wheel_right.stl"/></geometry><material name="c23262b"><color rgba="0.1373 0.149 0.1686 1"/></material></visual>
+  </link>
+  <joint name="rear_right_wheel" type="continuous">
+    <parent link="husky_a300_chassis"/><child link="husky_a300_rear_right_wheel"/>
+    <origin xyz="-0.256 -0.281 0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+  <link name="husky_a300_front_left_wheel">
+    <visual><geometry><mesh filename="../models/husky_a300/wheel_left.stl"/></geometry><material name="c23262b"><color rgba="0.1373 0.149 0.1686 1"/></material></visual>
+  </link>
+  <joint name="front_left_wheel" type="continuous">
+    <parent link="husky_a300_chassis"/><child link="husky_a300_front_left_wheel"/>
+    <origin xyz="0.256 0.281 0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+  <link name="husky_a300_front_right_wheel">
+    <visual><geometry><mesh filename="../models/husky_a300/wheel_right.stl"/></geometry><material name="c23262b"><color rgba="0.1373 0.149 0.1686 1"/></material></visual>
+  </link>
+  <joint name="front_right_wheel" type="continuous">
+    <parent link="husky_a300_chassis"/><child link="husky_a300_front_right_wheel"/>
+    <origin xyz="0.256 -0.281 0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+  <link name="ewellix_liftkit_plate">
+    <visual><geometry><mesh filename="../models/ewellix_lift/plate.stl"/></geometry><material name="c8c99a8"><color rgba="0.549 0.6 0.6588 1"/></material></visual>
+  </link>
+  <joint name="lift_plate_mount" type="fixed">
+    <parent link="base_link"/><child link="ewellix_liftkit_plate"/>
+    <origin xyz="0 0 0.17" rpy="0 0 0"/>
+  </joint>
+  <link name="ewellix_liftkit_base">
+    <visual><geometry><mesh filename="../models/ewellix_lift/base.stl"/></geometry><material name="cb8c0ca"><color rgba="0.7216 0.7529 0.7922 1"/></material></visual>
+  </link>
+  <joint name="lift_base_mount" type="fixed">
+    <parent link="base_link"/><child link="ewellix_liftkit_base"/>
+    <origin xyz="0 0 0.2" rpy="0 0 0"/>
+  </joint>
+  <link name="ewellix_liftkit_lower">
+    <visual><geometry><mesh filename="../models/ewellix_lift/lower.stl"/></geometry><material name="c9aa4b0"><color rgba="0.6039 0.6431 0.6902 1"/></material></visual>
+  </link>
+  <joint name="lift_stage_1" type="prismatic">
+    <parent link="ewellix_liftkit_base"/><child link="ewellix_liftkit_lower"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="0" upper="0.3" effort="500" velocity="0.02"/>
+  </joint>
+  <link name="ewellix_liftkit_upper">
+    <visual><geometry><mesh filename="../models/ewellix_lift/upper.stl"/></geometry><material name="ccfd5dd"><color rgba="0.8118 0.8353 0.8667 1"/></material></visual>
+  </link>
+  <joint name="lift_stage_2" type="prismatic">
+    <parent link="ewellix_liftkit_lower"/><child link="ewellix_liftkit_upper"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="0" upper="0.3" effort="500" velocity="0.02"/>
+    <mimic joint="lift_stage_1"/>
+  </joint>
+  <link name="custom_lift_adapter">
+    <visual><geometry><mesh filename="../models/brackets/lift_adapter.stl"/></geometry><material name="c59626e"><color rgba="0.349 0.3843 0.4314 1"/></material></visual>
+  </link>
+  <joint name="adapter_mount" type="fixed">
+    <parent link="ewellix_liftkit_upper"/><child link="custom_lift_adapter"/>
+    <origin xyz="0 0 0.47" rpy="0 0 0"/>
+  </joint>
+  <link name="faro_focus_premium_foot">
+    <visual><geometry><mesh filename="../models/faro_focus/foot.stl"/></geometry><material name="c30353c"><color rgba="0.1882 0.2078 0.2353 1"/></material></visual>
+  </link>
+  <joint name="faro_mount" type="fixed">
+    <parent link="ewellix_liftkit_upper"/><child link="faro_focus_premium_foot"/>
+    <origin xyz="0 0 0.67" rpy="0 0 0"/>
+  </joint>
+  <link name="faro_focus_premium_head">
+    <visual><geometry><mesh filename="../models/faro_focus/head.stl"/></geometry><material name="cd9dde2"><color rgba="0.851 0.8667 0.8863 1"/></material></visual>
+    <visual><geometry><mesh filename="../models/faro_focus/glass.stl"/></geometry><material name="c15202c"><color rgba="0.08235 0.1255 0.1725 1"/></material></visual>
+  </link>
+  <joint name="faro_head" type="continuous">
+    <parent link="faro_focus_premium_foot"/><child link="faro_focus_premium_head"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+  </joint>
+  <link name="faro_focus_premium_mirror">
+    <visual><geometry><mesh filename="../models/faro_focus/mirror.stl"/></geometry><material name="c9fc4e8"><color rgba="0.6235 0.7686 0.9098 1"/></material></visual>
+  </link>
+  <joint name="faro_mirror" type="continuous">
+    <parent link="faro_focus_premium_head"/><child link="faro_focus_premium_mirror"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+  <link name="custom_lidar_post">
+    <visual><geometry><mesh filename="../models/brackets/lidar_post.stl"/></geometry><material name="c59626e"><color rgba="0.349 0.3843 0.4314 1"/></material></visual>
+  </link>
+  <joint name="lidar_post_mount" type="fixed">
+    <parent link="base_link"/><child link="custom_lidar_post"/>
+    <origin xyz="0.44 0 0.391" rpy="0 0 0"/>
+  </joint>
+  <link name="ouster_os1_32">
+    <visual><geometry><mesh filename="../models/ouster_os1/os1.stl"/></geometry><material name="c3a4450"><color rgba="0.2275 0.2667 0.3137 1"/></material></visual>
+  </link>
+  <joint name="lidar_mount" type="fixed">
+    <parent link="base_link"/><child link="ouster_os1_32"/>
+    <origin xyz="0.44 0 0.414" rpy="0 0 0"/>
+  </joint>
+</robot>

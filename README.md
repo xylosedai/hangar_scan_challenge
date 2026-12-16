@@ -41,6 +41,7 @@ python -m pytest -q
 | `simulation/plant.py` | The true robot poses: actuators, odometry, contact detection |
 | `config/system.yaml` | Sensor and platform configuration, with datasheet links |
 | `replay/` | Builds the 3D replay page |
+| `assets/urdf/` | URDF files (links, joints, meshes) the replay builds the robots from; `tools/build_urdf.py` writes them |
 | `docs/BOM_and_writeup.pdf` | Hardware bill of materials and system write-up |
 
 ## Third-party models
