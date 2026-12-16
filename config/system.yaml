@@ -66,8 +66,17 @@ rover:
   wheel_slip_sigma: 0.01           # modelled odometry scale error from slip, per segment
   gyro_bias_dps: 0.01              # modelled
   gyro_noise_rad: 0.002            # modelled, per motion segment
-  battery_hours: 16.0              # 80 Ah option
-  charge_hours: 8.0
+  battery_wh: 2048                 # published, 80 Ah option at 25.6 V
+  charge_hours: 8.0                # published, full charge with the standard charger
+  # Battery drain is power x time. The first three lines are Clearpath's published runtimes.
+  average_runtime_h: 16.0          # published: 33 % driving at 2 m/s with 50 kg payload, rest idle
+  average_drive_fraction: 0.33
+  standby_runtime_h: 32.0          # published
+  computer_w: 60                   # modelled: onboard computer and Wi-Fi
+  lidar_w: 20                      # published OS1 typical range is 14-20 W
+  lift_moving_w: 240               # published LIFTKIT maximum, 24 V x 10 A
+  lift_idle_w: 10                  # modelled: no idle figure found
+  converter_efficiency: 0.85       # modelled: DC-DC supply for the lift and lidar
   clearance_m: 0.35                # planning margin around the footprint
   home_m: [[-37, -33], [37, -33], [-37, 33], [33, 33]]   # one per corner, clear of the stairs
 

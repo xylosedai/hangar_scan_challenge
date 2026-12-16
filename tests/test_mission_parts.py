@@ -108,3 +108,14 @@ def test_every_roof_column_is_a_length_the_product_adjusts_to():
         drop = (world.roof_above(position) - mount["clamp_height_m"]
                 - position[2] - mount["plate_top_above_centre_m"])
         assert low <= drop <= high
+
+
+def test_rover_energy_matches_published_runtimes_and_adds_loads():
+    from run_mission import rover_energy_wh
+    rover = CONFIG["rover"]
+    bare = dict(rover, computer_w=0, lidar_w=0, lift_moving_w=0, lift_idle_w=0)
+    hours = rover["average_runtime_h"] * 3600
+    drive = hours * rover["average_drive_fraction"]
+    assert np.isclose(rover_energy_wh(bare, hours, drive, 0), rover["battery_wh"])
+    assert np.isclose(rover_energy_wh(bare, rover["standby_runtime_h"] * 3600, 0, 0), rover["battery_wh"])
+    assert rover_energy_wh(rover, 3600, 600, 60) > rover_energy_wh(bare, 3600, 600, 60)

@@ -66,6 +66,9 @@ SECTIONS = [
          "A 3D lidar sees overhangs such as engine nacelles, which a 2D safety lidar misses."),
         ("Rover brackets", "Custom fabrication", "Lift adapter and lidar post", 4, 500, (300, 900), "estimate", OWN,
          "The column bolts to the floor of the Husky's open top tray; the OS1 sits on the front rim."),
+        ("Lift power converter", "Various", "24 V, 10 A DC-DC, not yet selected", 4, 150, (80, 300), "estimate", OWN,
+         "The lift can draw 10 A at 24 V, more than the Husky's 5 A 24 V outlet, so it is fed from the "
+         "battery-voltage output."),
         ("Spare batteries and chargers", "Various", "FARO and rover accessories", 1, 4000, (2500, 6000), "estimate", OWN,
          "Packs are recharged between runs."),
     ]),
@@ -237,10 +240,15 @@ p("The simulator checks each rover part (chassis, lift column, lidar, scanner) a
   "meshes along every move, including lift raising and turns, rovers against each other over the whole timeline, and "
   "each roof mount (scanner, column, clamp) against the object and hangar. Any contact is logged with its time and "
   "parts and marked in the replay.")
-p("Mission time is the finish time of the last platform. Roof scanners run on mains. Each rover's battery use and "
-  "recharge time are reported: scanner pack about 4 h run, 4 h charge (the charge time is our assumption; we found no "
-  "published figure), Husky 80 Ah about 16 h run, 8 h charge on the standard charger. No mission needs a charge or "
+p("Mission time is the finish time of the last platform. Roof scanners run on mains. No mission needs a charge or "
   "battery swap midway.")
+p("Batteries: each rover scanner runs on its own FARO pack (about 4 h run; the 4 h charge time is our assumption, as we "
+  "found no published figure). The Husky's 2,048 Wh battery (80 Ah, 8 h charge on the standard charger) is drained by "
+  "load. Standby (64 W) and driving (about 258 W) come from Clearpath's published runtimes, applied at our 1 m/s "
+  "although they assume 2 m/s and a 50 kg payload. Added on top: OS1 20 W, lift 240 W while moving (published maximum), "
+  "and our assumptions of 10 W lift idle, 60 W computer and Wi-Fi, and 85 % converter efficiency. Each run reports the "
+  "energy used and the recharge time.")
+
 h("Sensor models")
 p("FARO: published ranging noise inflated 1.5 times, +/-1 mm range bias per station, 19 arcsec angular noise, 60 degree "
   "blind cone, 82 degree incidence limit, 1 million points/s (half the published maximum). Lidars: 2 cm range noise. "

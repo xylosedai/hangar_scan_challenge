@@ -29,6 +29,16 @@ from simulation.world import World
 ROOT = Path(__file__).resolve().parent
 
 
+def rover_energy_wh(cfg, total_s, drive_s, lift_s):
+    """Energy drawn from the Husky battery. The FARO runs on its own pack and is not included."""
+    standby_w = cfg["battery_wh"] / cfg["standby_runtime_h"]
+    average_w = cfg["battery_wh"] / cfg["average_runtime_h"]
+    driving_w = standby_w + (average_w - standby_w) / cfg["average_drive_fraction"]
+    base = standby_w * total_s + (driving_w - standby_w) * drive_s
+    accessories = cfg["lidar_w"] * total_s + cfg["lift_moving_w"] * lift_s + cfg["lift_idle_w"] * (total_s - lift_s)
+    return (base + cfg["computer_w"] * total_s + accessories / cfg["converter_efficiency"]) / 3600
+
+
 class Agent:
     def __init__(self, kind, index, position):
         self.kind, self.index = kind, index
@@ -37,6 +47,7 @@ class Agent:
         self.yaw = 0.0
         self.time = 0.0
         self.drive_time = 0.0
+        self.lift_time = 0.0
         self.scan_time = 0.0
         self.distance = 0.0
         self.scans = 0
@@ -142,7 +153,9 @@ class Mission:
         if abs(rover.position[2] - z) < 0.01:
             return
         rover.key()
-        rover.time += self.plant.lift(rover.name, z, rover.time)
+        duration = self.plant.lift(rover.name, z, rover.time)
+        rover.time += duration
+        rover.lift_time += duration
         rover.position[2] = z
         rover.key()
         self.report_contacts()
@@ -463,12 +476,16 @@ class Mission:
                 batteries[a.name] = {"scanner_power": "mains"}
                 continue
             used_h = a.time / 3600
+            energy = rover_energy_wh(rover_cfg, a.time, a.drive_time, a.lift_time)
+            drained = energy / rover_cfg["battery_wh"]
             batteries[a.name] = {
                 "scanner_battery_used_fraction": round(used_h / scanner["battery_hours"], 3),
                 "scanner_recharge_after_run_h": round(used_h / scanner["battery_hours"] * scanner["charge_hours"], 2),
-                "rover_battery_used_fraction": round(used_h / rover_cfg["battery_hours"], 3),
-                "rover_recharge_after_run_h": round(used_h / rover_cfg["battery_hours"] * rover_cfg["charge_hours"], 2)}
-            if used_h > min(scanner["battery_hours"], rover_cfg["battery_hours"]):
+                "rover_energy_wh": round(energy, 1),
+                "rover_average_power_w": round(energy / used_h) if used_h else 0,
+                "rover_battery_used_fraction": round(drained, 3),
+                "rover_recharge_after_run_h": round(drained * rover_cfg["charge_hours"], 2)}
+            if used_h > scanner["battery_hours"] or drained > 1:
                 raise RuntimeError(f"{a.name}: mission is longer than its battery life")
         fits = [s["target_fit_rms_mm"] for s in self.stations]
         report = {
@@ -490,7 +507,8 @@ class Mission:
                 "max": round(float(np.max(self.plant.errors)), 3) if self.plant.errors else None},
             "batteries": batteries,
             "agents": {a.name: {"scans": a.scans, "distance_m": round(a.distance, 1),
-                                "drive_s": round(a.drive_time, 1), "scan_s": round(a.scan_time, 1),
+                                "drive_s": round(a.drive_time, 1), "lift_s": round(a.lift_time, 1),
+                                "scan_s": round(a.scan_time, 1),
                                 "finished_s": round(a.time, 1)} for a in agents},
             "stations": self.stations,
             "compute_wallclock_s": round(time.perf_counter() - started, 1),
