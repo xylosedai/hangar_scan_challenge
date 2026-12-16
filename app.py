@@ -53,7 +53,7 @@ def results(run_id):
     out = RUNS / run_id
     if not run_id.isalnum() or not out.is_dir():
         return None, None, None, "No run with that ID.", ""
-    log = (out / "live.log").read_text() if (out / "live.log").exists() else "Waiting for the previous run to finish"
+    log = ((out / "live.log").read_text() if (out / "live.log").exists() else "") or "Waiting for an earlier run to finish"
     tail = "\n".join(log.splitlines()[-18:])
     if not (out / "exit_code").exists():
         return None, None, None, tail, gr.skip()
